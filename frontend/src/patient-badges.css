@@ -1,0 +1,98 @@
+.patient-name-with-badges,
+.patient-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.patient-name-with-badges {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.patient-badges {
+  flex: none;
+  vertical-align: middle;
+}
+
+.patient-badge-icon,
+.patient-badge-icon img {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.patient-badge-picker {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.patient-badge-picker legend {
+  padding: 0;
+  margin-bottom: 7px;
+  font-weight: 600;
+}
+
+.patient-badge-choices {
+  display: flex;
+  gap: 8px;
+}
+
+.patient-badge-choice {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 44px;
+  border: 1px solid #efd9ca;
+  border-radius: 10px;
+  background: #fff8f2;
+}
+
+.patient-badge-choice[aria-pressed="true"] {
+  border-color: #dc8657;
+  background: #fff1e7;
+}
+
+.patient-badge-choice:focus-visible {
+  outline: 2px solid #a64b20;
+  outline-offset: 2px;
+}
+
+.patient-badge-choice .patient-badge-icon,
+.patient-badge-choice img {
+  width: 25px;
+  height: 25px;
+}
+
+.patient-badge-selected {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 1px;
+  border-radius: 4px;
+  background: #a64b20;
+  color: white;
+}
+
+.patient-badge-tooltip {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 4px);
+  left: 0;
+  width: max-content;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #573628;
+  color: white;
+  font-size: 12px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.patient-badge-choice:hover .patient-badge-tooltip,
+.patient-badge-choice:focus-visible .patient-badge-tooltip {
+  visibility: visible;
+}

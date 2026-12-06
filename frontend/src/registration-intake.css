@@ -1,0 +1,79 @@
+.entry-drawer.rd-intake-drawer{width:min(850px,100vw)}
+.rd-intake-form,.rd-intake-form section,.rd-intake-category-list,.rd-intake-signature,.rd-patient-history,.rd-intake-history-record{
+  display:grid;gap:12px;min-width:0
+}
+.rd-intake-form [hidden]{display:none!important}
+.rd-intake-form h3,.rd-intake-form h4,.rd-patient-history h3,.rd-patient-history p,.rd-intake-form p{margin:0}
+.rd-intake-ref{font-size:12px;color:#795e51}
+.rd-intake-steps{display:flex;flex-wrap:wrap;gap:5px;padding:6px;border:1px solid #efd9ca;border-radius:10px;background:#fff8f2}
+.rd-intake-steps button{flex:1;border:0;border-radius:7px;background:transparent;padding:8px 5px;font-weight:600;font-size:12px;color:#65483b}
+.rd-intake-steps button[aria-current=step]{background:#f7e1d4;color:#853b20}
+.rd-intake-grid,.rd-intake-history-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;align-items:end}
+.rd-intake-field{display:grid;gap:4px;font-size:13px;font-weight:620;min-width:0}
+.rd-intake-field.is-wide{grid-column:1/-1}
+.rd-intake-field :is(input,select,textarea){width:100%;min-width:0}
+.rd-intake-field textarea{min-height:65px;resize:vertical}
+.rd-intake-readonly{display:block;padding:10px 12px;background:#f5e9df;border:1px solid #eed9ca;border-radius:9px;color:#745b50}
+.rd-intake-fieldset{border:0;margin:0;padding:0;min-inline-size:0}
+.rd-intake-fieldset legend{padding:0;font-size:13px;font-weight:650;margin-bottom:6px}
+.rd-intake-choice-list{display:flex;flex-wrap:wrap;gap:7px}
+.rd-intake-choice{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;min-height:40px;
+  border:1px solid #ead8ca;border-radius:8px;background:#fffaf6;font-size:13px;cursor:pointer
+}
+.rd-intake-choice input[type=checkbox],.rd-intake-choice input[type=radio]{
+  appearance:none;display:inline-grid;place-items:center;flex:none;
+  width:17px;height:17px;margin:0;padding:0;border:1.5px solid #b7876c;border-radius:4px;
+  background:#fffaf6!important;box-shadow:none!important
+}
+.rd-intake-choice input[type=radio]{border-radius:50%}
+.rd-intake-choice input[type=checkbox]:checked{background:#a64824!important;border-color:#a64824}
+.rd-intake-choice input[type=checkbox]:checked::after{
+  content:"";width:7px;height:4px;border-left:2px solid white;border-bottom:2px solid white;transform:rotate(-45deg) translateY(-1px)
+}
+.rd-intake-choice input[type=radio]:checked::after{content:"";width:8px;height:8px;border-radius:50%;background:#a64824}
+.rd-intake-choice:has(input:checked){background:#fae8dc;border-color:#d99d7e}
+.rd-intake-form :focus-visible{outline:2px solid #a64824;outline-offset:2px}
+.rd-intake-category{border:1px solid #ead8ca;border-radius:9px;background:#fffdfa}
+.rd-intake-category-label{border:0;font-weight:650}
+.rd-intake-category:has(.rd-intake-category-label input:checked){border-color:#d99d7e}
+.rd-intake-category-label:has(input:checked){border-radius:8px 8px 0 0}
+.rd-intake-count{margin-left:auto;color:#914122;font-size:11px;white-space:nowrap}
+.rd-intake-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:8px;gap:7px}
+.rd-intake-signature{padding:10px;border:1px solid #ead8ca;border-radius:10px;background:#fffdfa}
+.rd-intake-signature canvas{width:100%;height:130px;border:1px dashed #cda892;border-radius:7px;touch-action:none}
+.rd-intake-signature button{justify-self:start}
+.rd-intake-nav{display:flex;align-items:center;gap:8px;border-top:1px solid #ead8ca;padding-top:9px}
+.rd-intake-nav .helper{margin-right:auto}
+.rd-patient-history{margin-bottom:12px}
+.rd-intake-allergy{display:grid;gap:4px;background:#fff0e9;border:1px solid #e5b4a3;border-left:4px solid #aa3e25;border-radius:9px;padding:11px 13px;overflow-wrap:anywhere}
+.rd-intake-allergy strong{color:#8d2d1d}
+.rd-intake-history-grid{align-items:start;margin:0}
+.rd-intake-history-grid div{border:1px solid #ead8ca;border-radius:8px;padding:8px;overflow-wrap:anywhere}
+.rd-intake-history-grid dt{font-weight:650}
+.rd-intake-history-grid dd{margin:3px 0 0}
+@media(max-width:600px){
+  .rd-intake-grid,.rd-intake-options,.rd-intake-history-grid{grid-template-columns:minmax(0,1fr)}
+  .rd-intake-steps button{min-height:38px}
+}
+
+.rd-history-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+body:has(.rd-history-dialog[open]){overflow:hidden}
+.rd-history-dialog{
+  box-sizing:border-box;width:min(740px,calc(100% - 24px));max-height:calc(100dvh - 24px);
+  padding:0;border:1px solid #fff9f3;border-radius:22px;background:#fbf4ed;color:#392a27;
+  box-shadow:0 20px 55px #371e2254
+}
+.rd-history-dialog::backdrop{background:#3e2c2870;backdrop-filter:blur(5px)}
+.rd-history-dialog .rd-intake-form{display:block}
+.rd-history-dialog-header,.rd-history-footer{position:sticky;z-index:1;background:#fbf4ed;padding:12px 18px}
+.rd-history-dialog-header{top:0;border-bottom:1px solid #ead8ca}
+.rd-history-footer{bottom:0;border-top:1px solid #ead8ca}
+.rd-history-footer .alert{margin-bottom:8px}
+.rd-history-fields{display:grid;gap:12px;padding:12px 18px}
+.rd-history-fields .rd-intake-category-list{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:8px}
+.rd-patient-history details .rd-intake-history-record{margin-top:12px}
+@media(max-width:560px){
+  .rd-history-fields .rd-intake-category-list{grid-template-columns:minmax(0,1fr)}
+  .rd-history-dialog-header,.rd-history-footer,.rd-history-fields{padding-inline:12px}
+}
