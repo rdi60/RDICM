@@ -14,11 +14,12 @@ No ZIP package was generated.
 - Clinical note autocomplete uses entity-scoped admin-maintained text shortcuts. Suggestions require explicit selection.
 - Existing server autosave remains. Added encrypted device-local draft recovery and manual restore; encrypted recovery secret can be rederived on login from the same credentials and local salt. Explicit logout removes local copies.
 - Downloadable Excel (.xlsx) and CSV example templates for: Procedures & Pricing, Pricing & Treatment Categories, Staff & Doctor Directory, Roles & Groups, Patient Master, Opening Balances & Advances, Clinical Text Templates. Procedure Name is column one; Treatment Category is column two.
+- All seven Bulk Import tabs support Excel and CSV preview and confirmed imports into the selected entity. Rows with errors block the batch. Roles & Groups and Opening Balances & Advances require Super Admin access. New staff credentials are displayed once after import.
+- Add missing treatment categories directly from the Procedures & Pricing upload. The selected file is previewed again after the category is saved.
 - Added GitHub Actions workflow for frontend build and backend synthetic regressions.
 
 ## Important incomplete items
 
-- **Actual bulk import posting is not yet available.** Live ingestion requires row validation, duplicate handling, preview/approval, transactional imports, entity isolation, and financial/role safeguards. Do not treat a downloadable template as an enabled import.
 - The compact clickable/expandable record standard has not yet been individually reviewed and implemented across every legacy module.
 - The complete application-wide pagination rollout remains pending for screens that currently lack a pager.
 - Browser-based UX testing on desktop, tablet and mobile remains pending.

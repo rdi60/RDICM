@@ -336,8 +336,13 @@ def register(app,helpers):
     @app.post('/api/entities/{eid}/v3/treatment-categories')
     def add_treatment_category_v3(eid:int,data:TreatmentCategoryIn,u=Depends(current)):
         check(eid,u,('admin',))
+        name=data.name.strip()
+        if len(name)<2:fail('Enter a treatment category name')
         with db(True) as c:
-            id=c.execute('INSERT INTO treatment_categories_v3(entity_id,name) VALUES(?,?)',(eid,data.name.strip())).lastrowid
+            names=rows(c,'SELECT name FROM treatment_categories_v3 WHERE entity_id=?',(eid,))
+            if any(item['name'].strip().casefold()==name.casefold() for item in names):
+                fail('Treatment category already exists',409)
+            id=c.execute('INSERT INTO treatment_categories_v3(entity_id,name) VALUES(?,?)',(eid,name)).lastrowid
             log(c,u,eid,'treatment_category_created','treatment_category',id)
             return {'id':id}
 
@@ -368,6 +373,9 @@ def register(app,helpers):
             c.execute('INSERT INTO procedure_prices(entity_id,procedure_id,category_id,unit_price_paise) VALUES(?,?,?,?) ON CONFLICT(entity_id,procedure_id,category_id) DO UPDATE SET unit_price_paise=excluded.unit_price_paise',(eid,pid,catid,cents_amount))
         log(c,u,eid,'procedure_and_prices_saved','procedure',pid)
         return {'id':pid}
+
+    from bulk_templates_v04 import register_uploads
+    register_uploads(app, helpers, save_procedure_and_prices, PriceWithProcedure, money)
 
     @app.post('/api/entities/{eid}/v3/procedures')
     def create_procedure_prices_v3(eid:int,data:PriceWithProcedure,u=Depends(current)):

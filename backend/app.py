@@ -1,15 +1,16 @@
 """Rajan Dental development API. SQLite MVP; harden and migrate before production."""
 import os, sqlite3, secrets, hashlib, hmac, json, re, uuid, base64, struct, time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
-from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form
+from typing import Literal, Optional
+from fastapi import FastAPI, HTTPException, Depends, Header, UploadFile, File, Form, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
+from registration_intake import CONSENT_TEXT, FORM_NUMBER, FORM_REVISION, PatientMedicalHistoryEdit, RegistrationIntake
 
 BASE=Path(__file__).parent
 DB=Path(os.getenv('DENTAL_DB', str(BASE/'development.db')))
@@ -52,8 +53,26 @@ CREATE TABLE IF NOT EXISTS memberships(user_id INTEGER NOT NULL REFERENCES users
 CREATE TABLE IF NOT EXISTS counters(entity_id INTEGER NOT NULL REFERENCES entities(id),category TEXT NOT NULL,value INTEGER NOT NULL,PRIMARY KEY(entity_id,category));
 CREATE TABLE IF NOT EXISTS patients(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),uhid TEXT NOT NULL,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',dob TEXT,notes TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,UNIQUE(entity_id,uhid),UNIQUE(entity_id,id));
 CREATE TABLE IF NOT EXISTS registrations(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),temp_id TEXT NOT NULL,name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',dob TEXT,notes TEXT NOT NULL DEFAULT '',patient_id INTEGER,created_at TEXT NOT NULL,UNIQUE(entity_id,temp_id),UNIQUE(entity_id,id),FOREIGN KEY(entity_id,patient_id) REFERENCES patients(entity_id,id));
+CREATE TABLE IF NOT EXISTS registration_intakes(
+ entity_id INTEGER NOT NULL,registration_id INTEGER NOT NULL,recorded_by INTEGER NOT NULL REFERENCES users(id),
+ recorded_at TEXT NOT NULL,form_number TEXT NOT NULL,form_revision TEXT NOT NULL,form_data TEXT NOT NULL,
+ PRIMARY KEY(entity_id,registration_id),
+ FOREIGN KEY(entity_id,registration_id) REFERENCES registrations(entity_id,id)
+);
+CREATE TABLE IF NOT EXISTS registration_intake_revisions(
+ entity_id INTEGER NOT NULL,registration_id INTEGER NOT NULL,version INTEGER NOT NULL,
+ edited_by INTEGER NOT NULL REFERENCES users(id),edited_at TEXT NOT NULL,form_data TEXT NOT NULL,
+ PRIMARY KEY(entity_id,registration_id,version),
+ FOREIGN KEY(entity_id,registration_id) REFERENCES registration_intakes(entity_id,registration_id)
+);
+CREATE TABLE IF NOT EXISTS patient_medical_history_revisions(
+ entity_id INTEGER NOT NULL,patient_id INTEGER NOT NULL,version INTEGER NOT NULL,
+ edited_by INTEGER NOT NULL REFERENCES users(id),recorded_at TEXT NOT NULL,history_data TEXT NOT NULL,
+ PRIMARY KEY(entity_id,patient_id,version),
+ FOREIGN KEY(entity_id,patient_id) REFERENCES patients(entity_id,id)
+);
 CREATE INDEX IF NOT EXISTS idx_registrations_entity_phone ON registrations(entity_id,phone);
-CREATE TABLE IF NOT EXISTS doctors(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,UNIQUE(entity_id,id));
+CREATE TABLE IF NOT EXISTS doctors(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),name TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,department TEXT NOT NULL DEFAULT '',qualifications TEXT NOT NULL DEFAULT '',UNIQUE(entity_id,id));
 CREATE TABLE IF NOT EXISTS resources(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),name TEXT NOT NULL,type TEXT NOT NULL CHECK(type IN ('chair','ot')),active INTEGER NOT NULL DEFAULT 1,UNIQUE(entity_id,id),UNIQUE(entity_id,name));
 CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY,entity_id INTEGER NOT NULL REFERENCES entities(id),patient_id INTEGER,registration_id INTEGER,doctor_id INTEGER NOT NULL,resource_id INTEGER,start_time TEXT NOT NULL,end_time TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'booked',reason TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,UNIQUE(entity_id,id),FOREIGN KEY(entity_id,patient_id) REFERENCES patients(entity_id,id),FOREIGN KEY(entity_id,registration_id) REFERENCES registrations(entity_id,id),FOREIGN KEY(entity_id,doctor_id) REFERENCES doctors(entity_id,id),FOREIGN KEY(entity_id,resource_id) REFERENCES resources(entity_id,id),CHECK(start_time<end_time),CHECK(patient_id IS NOT NULL OR registration_id IS NOT NULL));
 CREATE INDEX IF NOT EXISTS idx_appointments_slot ON appointments(entity_id,start_time,end_time);
@@ -130,6 +149,27 @@ CREATE INDEX IF NOT EXISTS idx_visit_clinical_revisions ON visit_clinical_revisi
    cols={row[1] for row in c.execute(f'PRAGMA table_info({table})')}
    if 'email' not in cols:c.execute(f"ALTER TABLE {table} ADD COLUMN email TEXT NOT NULL DEFAULT ''")
 
+ # Serialize the schema checks and updates for concurrent application starts.
+ with db(True) as c:
+  columns={row[1] for row in c.execute('PRAGMA table_info(patients)')}
+  if 'badge_mask' not in columns:
+   c.execute('ALTER TABLE patients ADD COLUMN badge_mask INTEGER NOT NULL DEFAULT 0 CHECK(badge_mask BETWEEN 0 AND 7)')
+  user_columns={row[1] for row in c.execute('PRAGMA table_info(users)')}
+  if 'full_name' not in user_columns:
+   c.execute("ALTER TABLE users ADD COLUMN full_name TEXT NOT NULL DEFAULT ''")
+  c.execute('''CREATE TABLE IF NOT EXISTS opening_imports(
+   entity_id INTEGER NOT NULL, reference_key TEXT NOT NULL, patient_id INTEGER NOT NULL,
+   invoice_id INTEGER, receipt_id INTEGER, reason TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES users(id),
+   created_at TEXT NOT NULL, PRIMARY KEY(entity_id,reference_key),
+   FOREIGN KEY(entity_id,patient_id) REFERENCES patients(entity_id,id),
+   FOREIGN KEY(entity_id,invoice_id) REFERENCES invoices(entity_id,id),
+   FOREIGN KEY(entity_id,receipt_id) REFERENCES receipts(entity_id,id))''')
+  doctor_columns={row[1] for row in c.execute('PRAGMA table_info(doctors)')}
+  if 'department' not in doctor_columns:
+   c.execute("ALTER TABLE doctors ADD COLUMN department TEXT NOT NULL DEFAULT ''")
+  if 'qualifications' not in doctor_columns:
+   c.execute("ALTER TABLE doctors ADD COLUMN qualifications TEXT NOT NULL DEFAULT ''")
+
 def password_hash(password):
  salt=secrets.token_bytes(16); val=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,310000)
  return salt.hex()+':'+val.hex()
@@ -201,6 +241,11 @@ class PasswordChangeIn(BaseModel):
 class EntityIn(BaseModel):name:str=Field(min_length=2,max_length=120);code:str=Field(min_length=2,max_length=12);kind:str='clinic';chairs:int=Field(default=0,ge=0,le=100);ots:int=Field(default=0,ge=0,le=30)
 class MembershipIn(BaseModel):username:str;role:str
 class MembershipRoleUpdate(BaseModel):role:str
+class DoctorIn(BaseModel):
+ name:str=Field(max_length=120)
+ department:str=Field(default='',max_length=120)
+ qualifications:str=Field(default='',max_length=240)
+
 class RegistrationIn(BaseModel):
  name:str=Field(min_length=2,max_length=120)
  phone:str=Field(default='',max_length=25)
@@ -209,7 +254,17 @@ class RegistrationIn(BaseModel):
  notes:str=Field(default='',max_length=5000)
  duplicate_acknowledged:bool=False
 class RegistrationEditIn(RegistrationIn):
- pass
+ intake: RegistrationIntake | None = None
+ intake_version: int | None = Field(default=None, ge=0)
+
+class RegistrationCreateIn(RegistrationIn):
+ intake: RegistrationIntake | None = None
+PatientBadge = Literal['extra_assistance', 'vip', 'international']
+PATIENT_BADGE_BITS = {'extra_assistance': 1, 'vip': 2, 'international': 4}
+
+class PatientProfileIn(RegistrationIn):
+ badges: Optional[set[PatientBadge]] = None
+
 class CheckIn(BaseModel):
  registration_id:int
  existing_patient_id:Optional[int]=None
@@ -222,7 +277,7 @@ class AppointmentBatchIn(BaseModel):
  appointments:list[AppointmentIn]=Field(min_length=1,max_length=10)
 
 class RegistrationAppointmentIn(BaseModel):
- registration:RegistrationIn
+ registration:RegistrationCreateIn
  appointment:AppointmentIn
 
 class AppointmentRescheduleIn(BaseModel):
@@ -308,6 +363,11 @@ def nextnum(c,eid,category):
  n=c.execute('SELECT value FROM counters WHERE entity_id=? AND category=?',(eid,category)).fetchone()[0]
  code=c.execute('SELECT code FROM entities WHERE id=?',(eid,)).fetchone()[0]
  return f'{code}-{category}-{n:06d}'
+def next_patient_uhid(c,eid):
+ while True:
+  uhid=nextnum(c,eid,'UHID')
+  if not one(c,'SELECT id FROM patients WHERE entity_id=? AND uhid=? COLLATE NOCASE',(eid,uhid)):
+   return uhid
 def audit(c,user,eid,action,obj,oid):c.execute('INSERT INTO audit(user_id,entity_id,action,object_type,object_id,at) VALUES(?,?,?,?,?,?)',(user['id'],eid,action,obj,oid,utc()))
 
 def current(authorization:Optional[str]=Header(default=None)):
@@ -697,7 +757,12 @@ def logout_session(authorization:Optional[str]=Header(default=None),u=Depends(cu
 @app.get('/api/entities')
 def entities(u=Depends(current)):
  with db() as c:
-  return rows(c,'SELECT e.* FROM entities e JOIN memberships m ON e.id=m.entity_id WHERE m.user_id=? AND e.active=1 ORDER BY e.id',(u['id'],))
+  return rows(c,'''SELECT e.*, (m.role='admin' OR EXISTS (
+                   SELECT 1 FROM membership_roles_v2 mr
+                   WHERE mr.entity_id=e.id AND mr.user_id=m.user_id AND mr.role='admin'
+                  )) AS can_manage_doctors
+                  FROM entities e JOIN memberships m ON e.id=m.entity_id
+                  WHERE m.user_id=? AND e.active=1 ORDER BY e.id''',(u['id'],))
 @app.post('/api/entities')
 def create_entity(data:EntityIn,u=Depends(current)):
  ensure_entity_admin(u)
@@ -771,6 +836,44 @@ def dashboard(eid:int,u=Depends(current)):
 def patients(eid:int,q:str='',u=Depends(current)):
  access(eid,u)
  with db() as c:return rows(c,'SELECT * FROM patients WHERE entity_id=? AND (name LIKE ? OR phone LIKE ? OR uhid LIKE ?) ORDER BY id DESC LIMIT 100',(eid,*['%'+q+'%']*3))
+@app.get('/api/entities/{eid}/patient-directory-search')
+def patient_directory_search(eid:int,q:str='',u=Depends(current)):
+ access(eid,u)
+ term=q.strip()
+ like='%'+term.lower().replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
+ with db() as c:
+  criteria=r"""AND (LOWER(p.uhid) LIKE ? ESCAPE '\' OR LOWER(p.name) LIKE ? ESCAPE '\'
+   OR p.phone LIKE ? ESCAPE '\' OR LOWER(p.email) LIKE ? ESCAPE '\'
+   OR p.id IN(SELECT patient_id FROM registrations WHERE entity_id=? AND patient_id IS NOT NULL AND LOWER(temp_id) LIKE ? ESCAPE '\'))"""
+  parameters=(eid,*[like]*4,eid,like) if term else (eid,)
+  permanent=rows(c,"""WITH candidates AS (
+    SELECT p.* FROM patients p WHERE p.entity_id=? """+(criteria if term else '')+""" ORDER BY p.id DESC LIMIT 100
+   ), profile AS (
+    SELECT p.*,i.form_data original,
+     (SELECT v.form_data FROM registration_intake_revisions v WHERE v.entity_id=i.entity_id AND v.registration_id=i.registration_id
+       ORDER BY version DESC LIMIT 1) amended
+    FROM candidates p LEFT JOIN registration_intakes i ON i.entity_id=p.entity_id AND i.registration_id=(
+      SELECT r.id FROM registrations r JOIN registration_intakes intake ON intake.entity_id=r.entity_id AND intake.registration_id=r.id
+      WHERE r.entity_id=p.entity_id AND r.patient_id=p.id ORDER BY r.id DESC LIMIT 1)
+   )
+   SELECT id,uhid,name,phone,email,dob,badge_mask,created_at,
+     COALESCE(json_extract(amended,'$.gender'),json_extract(original,'$.gender')) gender,
+     COALESCE(NULLIF(json_extract(amended,'$.area'),''),NULLIF(json_extract(original,'$.area'),'')) area
+   FROM profile ORDER BY id DESC""",parameters)
+  pending=rows(c,r"""SELECT * FROM registrations WHERE entity_id=? AND patient_id IS NULL AND (
+   LOWER(temp_id) LIKE ? ESCAPE '\' OR LOWER(name) LIKE ? ESCAPE '\'
+   OR phone LIKE ? ESCAPE '\' OR LOWER(email) LIKE ? ESCAPE '\')
+   ORDER BY id DESC LIMIT 100""",(eid,*[like]*4)) if term else []
+ return {'patients':permanent,'registrations':pending}
+
+@app.get('/api/entities/{eid}/patients/{pid}')
+def patient_record(eid:int,pid:int,u=Depends(current)):
+ access(eid,u)
+ with db() as c:
+  patient=one(c,'SELECT * FROM patients WHERE entity_id=? AND id=?',(eid,pid))
+ if not patient:fail('Patient not found in this entity',404)
+ return patient
+
 def normalize_phone(phone):
  phone=re.sub(r'[^0-9]','',phone or '')
  # Normalize common Indian national/international prefixes without changing other countries.
@@ -811,19 +914,63 @@ def patient_duplicate_check(eid:int,phone:str='',email:str='',exclude_registrati
 def registrations(eid:int,u=Depends(current)):
  access(eid,u)
  with db() as c:return rows(c,'SELECT * FROM registrations WHERE entity_id=? ORDER BY id DESC LIMIT 100',(eid,))
+def validate_registration_intake(c,eid,data,phone):
+ intake=data.intake
+ try:
+  birth=date.fromisoformat(data.dob or '')
+ except ValueError:
+  fail('Enter a valid date of birth')
+ today=datetime.now(ZoneInfo('Asia/Kolkata')).date()
+ if birth>today or not data.name.strip() or not phone or not normalize_phone(intake.emergency_phone):
+  fail('Enter a name, valid date of birth, contact number and emergency contact number')
+ if intake.consent_date and intake.consent_date>today:
+  fail('Consent date cannot be in the future')
+ must(c,'doctors',eid,intake.doctor_id)
+
+def registration_intake_state(c,eid,registration_id):
+ original=one(c,'SELECT form_data FROM registration_intakes WHERE entity_id=? AND registration_id=?',(eid,registration_id))
+ if not original:return None
+ original_data=json.loads(original['form_data'])
+ revision=one(c,'''SELECT version,form_data FROM registration_intake_revisions
+    WHERE entity_id=? AND registration_id=? ORDER BY version DESC LIMIT 1''',(eid,registration_id))
+ current_data={**original_data,**(json.loads(revision['form_data']) if revision else {})}
+ return {'intake':{key:current_data[key] for key in RegistrationIntake.model_fields if key in current_data},
+         'intake_version':revision['version'] if revision else 0,
+         'recorded_by_username':original_data.get('recorded_by_username')}
+
 def create_registration_record(c,eid,data,u):
  phone,email=normalize_contact(data.phone,data.email)
+ intake=data.intake
+ if intake:validate_registration_intake(c,eid,data,phone)
  matches=matching_patient_records(c,eid,phone,email)
  if matches and not data.duplicate_acknowledged:raise HTTPException(409,detail={'code':'POSSIBLE_DUPLICATE','matches':matches})
  tmp=nextnum(c,eid,'TMP')
  cur=c.execute('INSERT INTO registrations(entity_id,temp_id,name,phone,email,dob,notes,created_at) VALUES(?,?,?,?,?,?,?,?)',(eid,tmp,data.name.strip(),phone,email,data.dob,data.notes,utc()))
+ if intake:
+  snapshot={'name':data.name.strip(),'dob':data.dob,'phone':phone,'email':email,'notes':data.notes}
+  saved={**intake.model_dump(mode='json'),'patient':snapshot,'consent_text':CONSENT_TEXT,
+         'recorded_by_username':u['username']}
+  c.execute('INSERT INTO registration_intakes VALUES (?,?,?,?,?,?,?)',
+            (eid,cur.lastrowid,u['id'],utc(),FORM_NUMBER,FORM_REVISION,json.dumps(saved)))
  audit(c,u,eid,'created','registration',cur.lastrowid)
  return {'id':cur.lastrowid,'temp_id':tmp}
 
 @app.post('/api/entities/{eid}/registrations')
-def register(eid:int,data:RegistrationIn,u=Depends(current)):
+def register(eid:int,data:RegistrationCreateIn,u=Depends(current)):
  access(eid,u,('admin','reception'))
  with db(True) as c:return create_registration_record(c,eid,data,u)
+
+@app.get('/api/entities/{eid}/registrations/{registration_id}')
+def pending_registration(eid:int,registration_id:int,response:Response,u=Depends(current)):
+ access(eid,u,('admin','reception'))
+ with db() as c:
+  c.execute('BEGIN')
+  record=one(c,'SELECT * FROM registrations WHERE entity_id=? AND id=?',(eid,registration_id))
+  if not record:fail('Registration not found',404)
+  if record['patient_id']:fail('This registration has already been checked in. Open the patient profile instead.',409)
+  intake=registration_intake_state(c,eid,registration_id)
+  response.headers['Cache-Control']='no-store'
+  return {**record,**(intake or {'intake':None})}
 
 @app.put('/api/entities/{eid}/registrations/{registration_id}')
 def update_pending_registration(eid:int,registration_id:int,data:RegistrationEditIn,u=Depends(current)):
@@ -837,12 +984,87 @@ def update_pending_registration(eid:int,registration_id:int,data:RegistrationEdi
   if contacts_changed:
    matches=matching_patient_records(c,eid,phone,email,exclude_registration_id=registration_id)
    if matches and not data.duplicate_acknowledged:raise HTTPException(409,detail={'code':'POSSIBLE_DUPLICATE','matches':matches})
-  c.execute('UPDATE registrations SET name=?,phone=?,email=?,dob=?,notes=? WHERE id=? AND entity_id=? AND patient_id IS NULL',(data.name.strip(),phone,email,data.dob,data.notes,registration_id,eid))
+  state=registration_intake_state(c,eid,registration_id)
+  profile={'name':data.name.strip(),'phone':phone,'email':email,'dob':data.dob,'notes':data.notes}
+  changes={}
+  if data.intake is not None:
+   if not state:fail('No saved intake is available for this registration',409)
+   if data.intake_version!=state['intake_version']:fail('The registration was edited elsewhere. Reopen it before saving.',409)
+   validate_registration_intake(c,eid,data,phone)
+   proposed=data.intake.model_dump(mode='json')
+   previous=state['intake']
+   consent_fields=('consent_date','patient_signature','staff_signature')
+   if any(proposed[field]!=previous.get(field) for field in consent_fields):
+    fail('The original consent date and signatures are read-only',409)
+   changes={key:value for key,value in proposed.items() if key not in consent_fields}
+  if state and (any(value!=row[key] for key,value in profile.items())
+                or any(value!=state['intake'].get(key) for key,value in changes.items())):
+   # Keep complete intake revisions so a later contact-only correction preserves earlier amendments.
+   snapshot={key:value for key,value in state['intake'].items() if key not in ('consent_date','patient_signature','staff_signature')}
+   snapshot.update(changes,patient=profile)
+   c.execute('INSERT INTO registration_intake_revisions VALUES(?,?,?,?,?,?)',
+             (eid,registration_id,state['intake_version']+1,u['id'],utc(),json.dumps(snapshot)))
+   audit(c,u,eid,'intake_amended','registration',registration_id)
+  c.execute('''UPDATE registrations SET name=:name,phone=:phone,email=:email,dob=:dob,notes=:notes
+               WHERE entity_id=:eid AND id=:id AND patient_id IS NULL''',{**profile,'eid':eid,'id':registration_id})
   audit(c,u,eid,'updated','registration',registration_id)
  return {'id':registration_id,'updated':True}
 
+def latest_patient_medical_history(c,eid,patient_id):
+ return one(c,'''SELECT version,recorded_at,history_data FROM patient_medical_history_revisions
+                WHERE entity_id=? AND patient_id=? ORDER BY version DESC LIMIT 1''',(eid,patient_id))
+
+@app.get('/api/entities/{eid}/patients/{patient_id}/medical-history')
+def patient_medical_history(eid:int,patient_id:int,response:Response,u=Depends(current)):
+ access(eid,u,('admin','reception','doctor'))
+ with db() as c:
+  c.execute('BEGIN')
+  must(c,'patients',eid,patient_id)
+  current_history=latest_patient_medical_history(c,eid,patient_id)
+  records=rows(c,'''SELECT i.registration_id,i.recorded_at,i.form_data,
+                    (SELECT v.form_data FROM registration_intake_revisions v
+                     WHERE v.entity_id=i.entity_id AND v.registration_id=i.registration_id
+                     ORDER BY v.version DESC LIMIT 1) amended_data
+                    FROM registration_intakes i JOIN registrations r
+                    ON r.entity_id=i.entity_id AND r.id=i.registration_id
+                    WHERE i.entity_id=? AND r.patient_id=?
+                    ORDER BY i.recorded_at DESC,i.registration_id DESC''',(eid,patient_id))
+ history=[]
+ reviewed=set()
+ if current_history:
+  data=json.loads(current_history.pop('history_data'))
+  reviewed=set(data.pop('registration_ids'))
+  history.append({**current_history,**data})
+ for record in records:
+  data={**json.loads(record.pop('form_data')),**json.loads(record.pop('amended_data') or '{}')}
+  if record['registration_id'] in reviewed:record['superseded']=True
+  history.append({**record,**{key:data[key] for key in ('medical_history','conditions','medications')}})
+ response.headers['Cache-Control']='no-store'
+ return history
+
+@app.put('/api/entities/{eid}/patients/{patient_id}/medical-history')
+def update_patient_medical_history(eid:int,patient_id:int,data:PatientMedicalHistoryEdit,response:Response,u=Depends(current)):
+ access(eid,u,('admin','reception','doctor'))
+ with db(True) as c:
+  must(c,'patients',eid,patient_id)
+  current_history=latest_patient_medical_history(c,eid,patient_id)
+  version=current_history['version'] if current_history else 0
+  linked=rows(c,'''SELECT i.registration_id FROM registration_intakes i JOIN registrations r
+                   ON r.entity_id=i.entity_id AND r.id=i.registration_id
+                   WHERE i.entity_id=? AND r.patient_id=? ORDER BY i.registration_id''',(eid,patient_id))
+  if data.expected_version!=version or sorted(data.registration_ids)!=[row['registration_id'] for row in linked]:
+   fail('Medical history changed while you were editing. Close this form and reopen it to review the latest history.',409)
+  snapshot=data.model_dump(mode='json',exclude={'expected_version'})
+  saved_at=utc()
+  c.execute('INSERT INTO patient_medical_history_revisions VALUES(?,?,?,?,?,?)',
+            (eid,patient_id,version+1,u['id'],saved_at,json.dumps(snapshot)))
+  audit(c,u,eid,'medical_history_updated','patient',patient_id)
+ response.headers['Cache-Control']='no-store'
+ snapshot.pop('registration_ids')
+ return {'version':version+1,'recorded_at':saved_at,**snapshot}
+
 @app.put('/api/entities/{eid}/patients/{patient_id}/profile')
-def update_patient_profile(eid:int,patient_id:int,data:RegistrationEditIn,u=Depends(current)):
+def update_patient_profile(eid:int,patient_id:int,data:PatientProfileIn,u=Depends(current)):
  access(eid,u,('admin','reception'))
  phone,email=normalize_contact(data.phone,data.email)
  with db(True) as c:
@@ -853,37 +1075,63 @@ def update_patient_profile(eid:int,patient_id:int,data:RegistrationEditIn,u=Depe
    matches=matching_patient_records(c,eid,phone,email,exclude_patient_id=patient_id)
    if matches and not data.duplicate_acknowledged:raise HTTPException(409,detail={'code':'POSSIBLE_DUPLICATE','matches':matches})
   c.execute('UPDATE patients SET name=?,phone=?,email=?,dob=?,notes=? WHERE id=? AND entity_id=?',(data.name.strip(),phone,email,data.dob,data.notes,patient_id,eid))
+  if data.badges is not None:
+   mask = sum(PATIENT_BADGE_BITS[badge] for badge in data.badges)
+   if mask != patient['badge_mask']:
+    c.execute('UPDATE patients SET badge_mask=? WHERE entity_id=? AND id=?',(mask,eid,patient_id))
+    audit(c,u,eid,'badges_updated','patient',patient_id)
   audit(c,u,eid,'profile_updated','patient',patient_id)
  return {'id':patient_id,'updated':True}
+def check_in_registration(c,eid,u,registration_id,existing_patient_id=None):
+ registration=one(c,'SELECT * FROM registrations WHERE id=? AND entity_id=?',(registration_id,eid))
+ if not registration:fail('Registration not found',404)
+ if registration['patient_id']:
+  patient=one(c,'SELECT * FROM patients WHERE id=? AND entity_id=?',(registration['patient_id'],eid))
+  return {'patient':patient,'reused':True}
+ if existing_patient_id:
+  must(c,'patients',eid,existing_patient_id)
+  pid=existing_patient_id
+ else:
+  # Contact and duplicate checks were completed at registration.
+  uhid=next_patient_uhid(c,eid)
+  pid=c.execute('INSERT INTO patients(entity_id,uhid,name,phone,email,dob,notes,created_at) VALUES(?,?,?,?,?,?,?,?)',
+   (eid,uhid,registration['name'],registration['phone'],registration['email'],registration['dob'],registration['notes'],utc())).lastrowid
+ c.execute('UPDATE registrations SET patient_id=? WHERE id=? AND entity_id=?',(pid,registration_id,eid))
+ audit(c,u,eid,'checked_in','patient',pid)
+ return {'patient':one(c,'SELECT * FROM patients WHERE id=? AND entity_id=?',(pid,eid)),'reused':bool(existing_patient_id)}
+
 @app.post('/api/entities/{eid}/check-in')
 def check_in(eid:int,data:CheckIn,u=Depends(current)):
  access(eid,u,('admin','reception'))
  with db(True) as c:
-  r=one(c,'SELECT * FROM registrations WHERE id=? AND entity_id=?',(data.registration_id,eid))
-  if not r:fail('Registration not found',404)
-  if r['patient_id']:
-   p=one(c,'SELECT * FROM patients WHERE id=? AND entity_id=?',(r['patient_id'],eid));return {'patient':p,'reused':True}
-  if data.existing_patient_id:
-   must(c,'patients',eid,data.existing_patient_id);pid=data.existing_patient_id;reused=True
-  else:
-   # Matching contacts were already reviewed at temporary registration or contact edit.
-   # Do not interrupt check-in with a second duplicate warning.
-   uhid=nextnum(c,eid,'UHID');cur=c.execute('INSERT INTO patients(entity_id,uhid,name,phone,email,dob,notes,created_at) VALUES(?,?,?,?,?,?,?,?)',(eid,uhid,r['name'],r['phone'],r['email'],r['dob'],r['notes'],utc()));pid=cur.lastrowid;reused=False
-  c.execute('UPDATE registrations SET patient_id=? WHERE id=? AND entity_id=?',(pid,r['id'],eid))
-  audit(c,u,eid,'checked_in','patient',pid)
-  return {'patient':one(c,'SELECT * FROM patients WHERE id=?',(pid,)),'reused':reused}
+  return check_in_registration(c,eid,u,data.registration_id,data.existing_patient_id)
+
 @app.get('/api/entities/{eid}/doctors')
 def doctors(eid:int,u=Depends(current)):
  access(eid,u)
  with db() as c:return rows(c,'SELECT * FROM doctors WHERE entity_id=? AND active=1',(eid,))
 @app.post('/api/entities/{eid}/doctors')
-def add_doctor(eid:int,data:dict,u=Depends(current)):
+def add_doctor(eid:int,data:DoctorIn,u=Depends(current)):
  access(eid,u,('admin',))
- name=str(data.get('name','')).strip()
+ name=data.name.strip()
  if len(name)<2:fail('Doctor name required')
  with db(True) as c:
-  cur=c.execute('INSERT INTO doctors(entity_id,name) VALUES(?,?)',(eid,name));audit(c,u,eid,'created','doctor',cur.lastrowid)
+  cur=c.execute('INSERT INTO doctors(entity_id,name,department,qualifications) VALUES(?,?,?,?)',(eid,name,data.department.strip(),data.qualifications.strip()))
+  audit(c,u,eid,'created','doctor',cur.lastrowid)
  return {'id':cur.lastrowid}
+
+@app.put('/api/entities/{eid}/doctors/{doctor_id}')
+def update_doctor(eid:int,doctor_id:int,data:DoctorIn,u=Depends(current)):
+ access(eid,u,('admin',))
+ name=data.name.strip()
+ if len(name)<2:fail('Doctor name required')
+ with db(True) as c:
+  result=c.execute('UPDATE doctors SET name=?,department=?,qualifications=? WHERE entity_id=? AND id=? AND active=1',
+                   (name,data.department.strip(),data.qualifications.strip(),eid,doctor_id))
+  if not result.rowcount:fail('Doctor not found',404)
+  audit(c,u,eid,'updated','doctor',doctor_id)
+ return {'id':doctor_id}
+
 @app.get('/api/entities/{eid}/resources')
 def resources(eid:int,u=Depends(current)):
  access(eid,u)
@@ -891,7 +1139,7 @@ def resources(eid:int,u=Depends(current)):
 @app.get('/api/entities/{eid}/appointments')
 def appointments(eid:int,u=Depends(current)):
  access(eid,u)
- with db() as c:return rows(c,'''SELECT a.*,d.name doctor_name,r.name resource_name,COALESCE(p.name,t.name) patient_name,COALESCE(p.uhid,t.temp_id) patient_uhid,COALESCE(p.phone,t.phone) patient_phone,COALESCE(p.dob,t.dob) patient_dob,EXISTS(SELECT 1 FROM appointment_reschedules_v4 ar WHERE ar.entity_id=a.entity_id AND ar.appointment_id=a.id) was_rescheduled FROM appointments a JOIN doctors d ON d.id=a.doctor_id AND d.entity_id=a.entity_id LEFT JOIN resources r ON r.id=a.resource_id AND r.entity_id=a.entity_id LEFT JOIN registrations t ON t.id=a.registration_id AND t.entity_id=a.entity_id LEFT JOIN patients p ON p.id=COALESCE(a.patient_id,t.patient_id) AND p.entity_id=a.entity_id WHERE a.entity_id=? ORDER BY a.start_time DESC LIMIT 1000''',(eid,))
+ with db() as c:return rows(c,'''SELECT a.id,a.entity_id,COALESCE(a.patient_id,t.patient_id) patient_id,a.registration_id,a.doctor_id,a.resource_id,a.start_time,a.end_time,a.status,a.reason,a.created_at,d.name doctor_name,r.name resource_name,COALESCE(p.name,t.name) patient_name,COALESCE(p.uhid,t.temp_id) patient_uhid,t.temp_id patient_temp_id,COALESCE(p.phone,t.phone) patient_phone,COALESCE(p.dob,t.dob) patient_dob,COALESCE(p.badge_mask,0) patient_badge_mask,EXISTS(SELECT 1 FROM appointment_reschedules_v4 ar WHERE ar.entity_id=a.entity_id AND ar.appointment_id=a.id) was_rescheduled FROM appointments a JOIN doctors d ON d.id=a.doctor_id AND d.entity_id=a.entity_id LEFT JOIN resources r ON r.id=a.resource_id AND r.entity_id=a.entity_id LEFT JOIN registrations t ON t.id=a.registration_id AND t.entity_id=a.entity_id LEFT JOIN patients p ON p.id=COALESCE(a.patient_id,t.patient_id) AND p.entity_id=a.entity_id WHERE a.entity_id=? ORDER BY a.start_time DESC LIMIT 1000''',(eid,))
 def appointment_instants(data):
  try:
   st=datetime.fromisoformat(data.start_time);en=datetime.fromisoformat(data.end_time)
@@ -899,42 +1147,65 @@ def appointment_instants(data):
  except ValueError:fail('Use valid timezone-aware start and end timestamps')
  return st,en
 
+def booking_clock(value):
+ return value.strftime('%I:%M %p').lstrip('0')
+
+def booking_window(start,end):
+ return f"{start.strftime('%d %b %Y')}, {booking_clock(start)} to {booking_clock(end)} (IST)"
+
+def validate_doctor_availability(c,eid,doctor_id,resource_id,st,en,exclude_id=0):
+ doctor=one(c,'SELECT name,active FROM doctors WHERE entity_id=? AND id=?',(eid,doctor_id))
+ if not doctor or not doctor['active']:
+  fail('Select an active doctor for this appointment.',409)
+ name=doctor['name']
+ start=st.astimezone(timezone.utc).isoformat()
+ end=en.astimezone(timezone.utc).isoformat()
+ india=ZoneInfo('Asia/Kolkata')
+ local_start=st.astimezone(india)
+ local_end=en.astimezone(india)
+ requested=booking_window(local_start,local_end)
+ if one(c,'SELECT id FROM doctor_time_off WHERE entity_id=? AND doctor_id=? AND start_time<? AND end_time>?',(eid,doctor_id,end,start)):
+  fail(f'{name} has scheduled time off during {requested}. Choose another time.',409)
+ # A linked clinician shares availability across entities. Do not include other entities' patient details.
+ link=one(c,'SELECT clinician_key FROM clinician_links WHERE entity_id=? AND doctor_id=?',(eid,doctor_id))
+ if link:
+  linked=(link['clinician_key'],eid,end,start)
+  if one(c,'''SELECT t.id FROM doctor_time_off t JOIN clinician_links l ON l.entity_id=t.entity_id AND l.doctor_id=t.doctor_id
+     WHERE l.clinician_key=? AND t.entity_id<>? AND t.start_time<? AND t.end_time>?''',linked):
+   fail(f'{name} is unavailable at another clinic during {requested}. Choose another time.',409)
+  if one(c,'''SELECT a.id FROM appointments a JOIN clinician_links l ON l.entity_id=a.entity_id AND l.doctor_id=a.doctor_id
+     WHERE l.clinician_key=? AND a.entity_id<>? AND a.status NOT IN ('cancelled','no_show') AND a.start_time<? AND a.end_time>?''',linked):
+   fail(f'{name} already has an appointment at another clinic during {requested}. Choose another time.',409)
+ rule=one(c,'SELECT enforce_slots,allow_multiple_appointments FROM doctor_booking_rules WHERE entity_id=? AND doctor_id=?',(eid,doctor_id))
+ if not (rule and rule['allow_multiple_appointments']) and one(c,'''SELECT id FROM appointments
+     WHERE entity_id=? AND doctor_id=? AND id<>? AND status NOT IN ('cancelled','no_show') AND start_time<? AND end_time>?''',
+     (eid,doctor_id,exclude_id,end,start)):
+  fail(f'{name} already has an appointment during {requested}. Choose another time.',409)
+ if resource_id and one(c,'''SELECT id FROM appointments WHERE entity_id=? AND resource_id=? AND id<>?
+     AND status NOT IN ('cancelled','no_show') AND start_time<? AND end_time>?''',(eid,resource_id,exclude_id,end,start)):
+  fail(f'The selected chair or operating theatre is already booked during {requested}. Choose another resource or time.',409)
+ if not (rule and rule['enforce_slots']):
+  return
+ if local_start.date()!=local_end.date():
+  fail('The start and end must be on the same day in India Standard Time.',409)
+ day=local_start.strftime('%d %b %Y')
+ slots=rows(c,'''SELECT start_minute,end_minute FROM doctor_slots WHERE entity_id=? AND doctor_id=? AND weekday=? AND active=1
+     UNION SELECT start_minute,end_minute FROM doctor_monthly_slots WHERE entity_id=? AND doctor_id=? AND month_day=? AND active=1
+     ORDER BY start_minute,end_minute''',(eid,doctor_id,local_start.weekday(),eid,doctor_id,local_start.day))
+ if not slots:
+  fail(f'{name} has no opening hours scheduled on {day}. Choose another date or check the doctor’s schedule.',409)
+ midnight=local_start.replace(hour=0,minute=0,second=0,microsecond=0)
+ windows=[(midnight+timedelta(minutes=slot['start_minute']),midnight+timedelta(minutes=slot['end_minute'])) for slot in slots]
+ if not any(opening<=local_start and local_end<=closing for opening,closing in windows):
+  hours=', '.join(f'{booking_clock(opening)} to {booking_clock(closing)}' for opening,closing in windows)
+  fail(f'{name} is scheduled on {day} from {hours} (IST). Choose a time that fits entirely within one opening window.',409)
+
 def create_appointment_record(c,eid,data,u,st,en):
  for t,id in [('patients',data.patient_id),('registrations',data.registration_id),('doctors',data.doctor_id),('resources',data.resource_id)]:must(c,t,eid,id)
  if data.registration_id:
   registration=one(c,'SELECT patient_id FROM registrations WHERE id=? AND entity_id=?',(data.registration_id,eid))
   if registration and registration['patient_id']:fail('This registration has already been checked in. Book using the permanent UHID.',409)
- doctor=one(c,'SELECT active FROM doctors WHERE entity_id=? AND id=?',(eid,data.doctor_id))
- if not doctor or not doctor['active']:fail('Doctor is inactive',409)
- # Opt-in strict slot enforcement preserves older test/demo workflows until configured.
- rule=one(c,'SELECT enforce_slots,allow_multiple_appointments FROM doctor_booking_rules WHERE entity_id=? AND doctor_id=?',(eid,data.doctor_id))
- if rule and rule['enforce_slots']:
-  local_start=st.astimezone(ZoneInfo('Asia/Kolkata'))
-  local_end=en.astimezone(ZoneInfo('Asia/Kolkata'))
-  if local_start.date()!=local_end.date():fail('Appointment must remain within one India-local calendar day',409)
-  start_min=local_start.hour*60+local_start.minute
-  end_min=local_end.hour*60+local_end.minute
-  matches=rows(c,'SELECT * FROM doctor_slots WHERE entity_id=? AND doctor_id=? AND weekday=? AND active=1 AND start_minute<=? AND end_minute>=?',(eid,data.doctor_id,local_start.weekday(),start_min,end_min))
-  matches.extend(rows(c,'SELECT * FROM doctor_monthly_slots WHERE entity_id=? AND doctor_id=? AND month_day=? AND active=1 AND start_minute<=? AND end_minute>=?',(eid,data.doctor_id,local_start.day,start_min,end_min)))
-  if not any(start_min >= slot['start_minute'] and end_min <= slot['end_minute'] for slot in matches):
-   fail('Appointment must align with an active doctor opening slot in Asia/Kolkata',409)
- # Shared clinician identity only links doctor accounts; patients and finances never link.
- link=one(c,'SELECT clinician_key FROM clinician_links WHERE entity_id=? AND doctor_id=?',(eid,data.doctor_id))
- if link:
-  conflict_link=one(c,"""SELECT a.id FROM appointments a JOIN clinician_links l ON l.entity_id=a.entity_id AND l.doctor_id=a.doctor_id
-       WHERE l.clinician_key=? AND a.entity_id!=? AND a.status NOT IN ('cancelled','no_show') AND a.start_time<? AND a.end_time>?""",(link['clinician_key'],eid,en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat()))
-  if conflict_link:fail('Shared doctor is booked at another entity',409)
-  time_off_link=one(c,"""SELECT t.id FROM doctor_time_off t JOIN clinician_links l ON l.entity_id=t.entity_id AND l.doctor_id=t.doctor_id
-      WHERE l.clinician_key=? AND t.entity_id!=? AND t.start_time<? AND t.end_time>?""",(link['clinician_key'],eid,en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat()))
-  if time_off_link:fail('Shared doctor is unavailable at another entity',409)
- overlap_allowed=bool(rule and rule.get('allow_multiple_appointments',0))
- if not overlap_allowed and one(c,'''SELECT id FROM appointments WHERE status NOT IN ('cancelled','no_show') AND start_time < ? AND end_time > ? AND doctor_id=? AND entity_id=?''',(en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat(),data.doctor_id,eid)):
-  fail('Doctor already booked in this entity',409)
- if data.resource_id and one(c,'''SELECT id FROM appointments WHERE status NOT IN ('cancelled','no_show') AND start_time < ? AND end_time > ? AND resource_id=? AND entity_id=?''',(en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat(),data.resource_id,eid)):
-  fail('Chair/OT already booked in this entity',409)
- # Time-off is enforced even when the appointment is manually created.
- timeoff=one(c,'SELECT id FROM doctor_time_off WHERE entity_id=? AND doctor_id=? AND start_time<? AND end_time>?',(eid,data.doctor_id,en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat()))
- if timeoff:fail('Doctor unavailable during requested time',409)
+ validate_doctor_availability(c,eid,data.doctor_id,data.resource_id,st,en)
  cur=c.execute('INSERT INTO appointments(entity_id,patient_id,registration_id,doctor_id,resource_id,start_time,end_time,reason,created_at) VALUES(?,?,?,?,?,?,?,?,?)',(eid,data.patient_id,data.registration_id,data.doctor_id,data.resource_id,st.astimezone(timezone.utc).isoformat(),en.astimezone(timezone.utc).isoformat(),data.reason,utc()));audit(c,u,eid,'created','appointment',cur.lastrowid)
  return {'id':cur.lastrowid}
 
@@ -972,9 +1243,18 @@ def book_appointments_batch(eid:int,data:AppointmentBatchIn,u=Depends(current)):
  with db(True) as c:
   for t,pid in (('patients',data.patient_id),('registrations',data.registration_id)):
    if pid:must(c,t,eid,pid)
+  if data.registration_id:
+   registration=one(c,'SELECT patient_id FROM registrations WHERE entity_id=? AND id=?',(eid,data.registration_id))
+   if registration['patient_id']:fail('This temporary patient has checked in. Search for the patient again and select their permanent UHID.',409)
   for _,st,en in planned:
-   if one(c,'''SELECT id FROM appointments WHERE entity_id=? AND status NOT IN ('cancelled','no_show') AND patient_id IS ? AND registration_id IS ? AND start_time<? AND end_time>?''',(eid,data.patient_id,data.registration_id,en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat())):
-    fail('Patient already has an appointment during a selected time',409)
+   if one(c,'''SELECT a.id FROM appointments a WHERE a.entity_id=? AND a.status NOT IN ('cancelled','no_show')
+       AND (a.patient_id=? OR a.registration_id=? OR a.registration_id IN
+           (SELECT id FROM registrations WHERE entity_id=? AND patient_id=?))
+       AND a.start_time<? AND a.end_time>?''',(eid,data.patient_id,data.registration_id,eid,data.patient_id,
+       en.astimezone(timezone.utc).isoformat(),st.astimezone(timezone.utc).isoformat())):
+    india=ZoneInfo('Asia/Kolkata')
+    requested=booking_window(st.astimezone(india),en.astimezone(india))
+    fail(f'This patient already has an appointment during {requested}. Choose another time.',409)
   booked=[create_appointment_record(c,eid,item,u,st,en) for item,st,en in planned]
  return {'count':len(booked),'appointments':booked}
 
@@ -999,31 +1279,12 @@ def reschedule_appointment(eid:int,aid:int,data:AppointmentRescheduleIn,u=Depend
  if end<=start:fail('End time must be after start time')
  st=datetime.fromisoformat(start).astimezone(ZoneInfo('Asia/Kolkata'))
  en=datetime.fromisoformat(end).astimezone(ZoneInfo('Asia/Kolkata'))
- if st.date()!=en.date():fail('Appointment must be within one day',409)
+ if st.date()!=en.date():fail('The start and end must be on the same day in India Standard Time.',409)
  with db(True) as c:
   previous=one(c,'SELECT * FROM appointments WHERE id=? AND entity_id=?',(aid,eid))
   if not previous:fail('Appointment not found',404)
   if previous['status'] in ('cancelled','completed'):fail('Completed or cancelled appointments cannot be rescheduled',409)
-  doctor=one(c,'SELECT * FROM doctors WHERE id=? AND entity_id=?',(data.doctor_id,eid))
-  if not doctor or not doctor['active']:fail('Doctor is not active in this entity',409)
-  overlap_rule=one(c,'SELECT allow_multiple_appointments FROM doctor_booking_rules WHERE entity_id=? AND doctor_id=?',(eid,data.doctor_id))
-  if not (overlap_rule and overlap_rule['allow_multiple_appointments']) and one(c,"SELECT id FROM appointments WHERE entity_id=? AND id<>? AND doctor_id=? AND status NOT IN ('cancelled','no_show') AND start_time<? AND end_time>?",(eid,aid,data.doctor_id,end,start)):
-   fail('Doctor already has an appointment during that time',409)
-  if previous['resource_id'] and one(c,"SELECT id FROM appointments WHERE entity_id=? AND id<>? AND resource_id=? AND status NOT IN ('cancelled','no_show') AND start_time<? AND end_time>?",(eid,aid,previous['resource_id'],end,start)):
-   fail('Chair or OT is not available during that time',409)
-  if one(c,'SELECT id FROM doctor_time_off WHERE entity_id=? AND doctor_id=? AND start_time<? AND end_time>?',(eid,data.doctor_id,end,start)):
-   fail('Doctor is blocked during the selected time',409)
-  link=one(c,'SELECT clinician_key FROM clinician_links WHERE entity_id=? AND doctor_id=?',(eid,data.doctor_id))
-  if link:
-   if one(c,"""SELECT a.id FROM appointments a JOIN clinician_links l ON l.entity_id=a.entity_id AND l.doctor_id=a.doctor_id WHERE l.clinician_key=? AND a.entity_id<>? AND a.status NOT IN ('cancelled','no_show') AND a.start_time<? AND a.end_time>?""",(link['clinician_key'],eid,end,start)):fail('Shared doctor already booked at another entity',409)
-   if one(c,"""SELECT t.id FROM doctor_time_off t JOIN clinician_links l ON l.entity_id=t.entity_id AND l.doctor_id=t.doctor_id WHERE l.clinician_key=? AND t.entity_id<>? AND t.start_time<? AND t.end_time>?""",(link['clinician_key'],eid,end,start)):fail('Shared doctor blocked at another entity',409)
-  rule=one(c,'SELECT enforce_slots,allow_multiple_appointments FROM doctor_booking_rules WHERE entity_id=? AND doctor_id=?',(eid,data.doctor_id))
-  if rule and rule['enforce_slots']:
-   start_min=st.hour*60+st.minute;end_min=en.hour*60+en.minute
-   slots=rows(c,'SELECT start_minute,end_minute,slot_minutes FROM doctor_slots WHERE entity_id=? AND doctor_id=? AND weekday=? AND active=1',(eid,data.doctor_id,st.weekday()))
-   slots+=rows(c,'SELECT start_minute,end_minute,slot_minutes FROM doctor_monthly_slots WHERE entity_id=? AND doctor_id=? AND month_day=? AND active=1',(eid,data.doctor_id,st.day))
-   if not any(start_min>=sl['start_minute'] and end_min<=sl['end_minute'] for sl in slots):
-    fail('Selected time is outside doctor opening slots',409)
+  validate_doctor_availability(c,eid,data.doctor_id,previous['resource_id'],st,en,exclude_id=aid)
   c.execute('INSERT INTO appointment_reschedules_v4(entity_id,appointment_id,old_doctor_id,new_doctor_id,old_start_time,old_end_time,new_start_time,new_end_time,reason,changed_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(eid,aid,previous['doctor_id'],data.doctor_id,previous['start_time'],previous['end_time'],start,end,data.reason.strip(),u['id'],utc()))
   c.execute("UPDATE appointments SET doctor_id=?,start_time=?,end_time=?,status='booked' WHERE entity_id=? AND id=?",(data.doctor_id,start,end,eid,aid))
   audit(c,u,eid,'rescheduled','appointment',aid)
@@ -1324,10 +1585,25 @@ def update_appointment_status(eid:int,aid:int,data:AppointmentStatusIn,u=Depends
  statuses={'booked','confirmed','arrived','checked_in','waiting','in_treatment','completed','cancelled','no_show'}
  if data.status not in statuses:fail('Invalid appointment status')
  with db(True) as c:
-  must(c,'appointments',eid,aid)
-  c.execute('UPDATE appointments SET status=? WHERE id=? AND entity_id=?',(data.status,aid,eid))
-  audit(c,u,eid,'status_'+data.status,'appointment',aid)
- return {'ok':True}
+  appointment=one(c,'SELECT * FROM appointments WHERE id=? AND entity_id=?',(aid,eid))
+  if not appointment:fail('Appointment not found',404)
+  patient_id=appointment['patient_id']
+  result={'ok':True}
+  if data.status=='checked_in':
+   if not patient_id:
+    checked=check_in_registration(c,eid,u,appointment['registration_id'])
+    patient=checked['patient']
+    patient_id=patient['id']
+    assigned=not checked['reused']
+   else:
+    patient=one(c,'SELECT id,name,uhid FROM patients WHERE id=? AND entity_id=?',(patient_id,eid))
+    assigned=False
+   result.update(patient_id=patient_id,uhid=patient['uhid'],
+    message=f"{patient['name']} checked in. UHID {patient['uhid']}"+(' assigned.' if assigned else '.'))
+  if appointment['status']!=data.status or appointment['patient_id']!=patient_id:
+   c.execute('UPDATE appointments SET status=?,patient_id=? WHERE id=? AND entity_id=?',(data.status,patient_id,aid,eid))
+   audit(c,u,eid,'status_'+data.status,'appointment',aid)
+ return result
 
 @app.get('/api/entities/{eid}/estimates')
 def list_estimates(eid:int,u=Depends(current)):
@@ -1413,7 +1689,7 @@ def invoice_selected(eid:int,estimate_id:int,data:InvoiceSelectedIn,u=Depends(cu
 @app.get('/api/entities/{eid}/staff-accounts')
 def staff_accounts(eid:int,u=Depends(current)):
  access(eid,u,('admin',))
- with db() as c:return rows(c,'SELECT u.id,u.username,u.active,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.entity_id=? ORDER BY u.username',(eid,))
+ with db() as c:return rows(c,'SELECT u.id,u.username,u.full_name,u.active,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.entity_id=? ORDER BY u.username',(eid,))
 
 @app.post('/api/entities/{eid}/staff-accounts')
 def create_staff(eid:int,data:StaffCreateIn,u=Depends(current)):

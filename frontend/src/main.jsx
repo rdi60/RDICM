@@ -1,17 +1,21 @@
-import React,{useEffect,useState,useCallback,useRef} from 'react';
+import React,{useEffect,useState,useCallback,useId,useRef} from 'react';
 import{createRoot}from'react-dom/client';
 import{LayoutDashboard,CalendarDays,Users,Stethoscope,ClipboardList,ReceiptText,Wallet,CirclePlus,Building2,Menu,Search,LogOut,Activity,ArrowLeftRight,Armchair,FileText,Plus,CheckCircle2,ArrowRight,HeartPulse,ShieldCheck, X, CalendarClock, FileUp, Download, Database, ZoomIn,ZoomOut,RotateCw,Grid3X3,List,Eye,ChevronRight,Save,Cloud,Clock3,Pencil,ChevronLeft,Phone,UserRound,ChevronDown,ChevronUp,UserRoundPlus}from'lucide-react';
 import {PricingAdmin,PlanBuilder,EstimateBuilder,InvoiceBuilder,AdvanceCenter,StaffMultiAccess,PatientFinanceCards,SuperAdvanceTransfers,TreatmentMIS,ClinicalTemplatesAdmin,BulkTemplateAdmin} from './AdvancedUI.jsx';
+import {PatientBadges,PatientBadgePicker,selectedPatientBadges} from './PatientBadges.jsx';
+import {PatientMedicalHistory,RegistrationIntakeFields,registrationPayload,restoreRegistrationIntake} from './RegistrationIntake.jsx';
+import {EntryStatusContext,RepeatEntryContent} from './RepeatEntry.jsx';
 import {AppDialogs,confirmAction,promptAction} from './AppDialogs.jsx';
 import './style.css';
 import {sentenceCase,displayLabel} from './sentenceCase.js';
 import './neumorphism.css';
 import './layout-system.css';
+import AppointmentDayTimeline from './AppointmentDayTimeline.jsx';
 const BASE=import.meta.env.VITE_API_URL||'http://localhost:8000';
 const APP_VERSION='v0.4-dev';
 // Clinic navigation is intentionally short. Clinical records live INSIDE a selected patient's workspace.
-const items=[['Dashboard',LayoutDashboard],['Appointments',CalendarDays],['Doctor Slots',CalendarClock],['Patients',Users],['Staff Accounts',Users],['Staff Access',ShieldCheck],['Advance Transfers',ArrowLeftRight],['Procedure & Pricing',ClipboardList],['Clinical Text Templates',FileText],['Bulk Import',FileUp],['MIS Reports',ClipboardList],['Treatment Plan',ClipboardList],['Estimates',FileText],['Billing',ReceiptText],['Credit Notes',ReceiptText],['Refund Register',ReceiptText],['Finance Summary',Wallet],['Payments',Wallet],['Chairs & OT',Armchair],['Entities',Building2],['Doctor Identity Links',ShieldCheck],['Account Security',ShieldCheck],['Activity Log',Activity],['PostgreSQL Pilot',Database]];
-const patientMenu=[['Patient Overview',Users],['Patient Profile',Users],['Appointments',CalendarDays],['Visits & Diagnosis',Stethoscope],['Clinical Notes',FileText],['Dental Chart',HeartPulse],['Treatment Sessions',ClipboardList],['Treatment Plan',ClipboardList],['Estimates',FileText],['Consents',ShieldCheck],['Documents',FileUp],['Billing',ReceiptText],['Payments',Wallet]];
+const items=[['Dashboard',LayoutDashboard],['Appointments',CalendarDays],['Doctor',DoctorIcon],['Patients',Users],['Staff Accounts',Users],['Staff Access',ShieldCheck],['Advance Transfers',ArrowLeftRight],['Procedure & Pricing',ClipboardList],['Clinical Text Templates',FileText],['Bulk Import',FileUp],['MIS Reports',ClipboardList],['Treatment Plan',ClipboardList],['Estimates',FileText],['Billing',ReceiptText],['Credit Notes',ReceiptText],['Refund Register',ReceiptText],['Finance Summary',Wallet],['Payments',Wallet],['Chairs & OT',Armchair],['Entities',Building2],['Doctor Identity Links',ShieldCheck],['Account Security',ShieldCheck],['Activity Log',Activity],['PostgreSQL Pilot',Database]];
+const patientMenu=[['Patient Overview',Users],['Patient Profile',Users],['Appointments',CalendarDays],['Visits & Diagnosis',Stethoscope],['Clinical Notes',FileText],['Dental Chart',HeartPulse],['Treatment Sessions',ClipboardList],['Consents',ShieldCheck],['Documents',FileUp],['Billing',ReceiptText]];
 
 const rupees=p=>(p/100).toLocaleString('en-IN',{style:'currency',currency:'INR'});
 const nowlocal=()=>{let d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
@@ -29,6 +33,51 @@ async function establishRecoverySecret(username,password){
  }catch(_){/* Server autosave remains available when local encrypted recovery is unavailable. */}
 }
 
+function AccountProfile({username,isSuper,onLogout}){
+ const [open,setOpen]=useState(false);
+ const pinned=useRef(false),profile=useRef(null),trigger=useRef(null);
+
+ function close(){
+  pinned.current=false;
+  setOpen(false);
+ }
+
+ useEffect(()=>{
+  if(!open)return;
+  const handleOutside=event=>{
+   if(!profile.current?.contains(event.target))close();
+  };
+  document.addEventListener('pointerdown',handleOutside);
+  return()=>document.removeEventListener('pointerdown',handleOutside);
+ },[open]);
+
+ return <div className="account-profile">
+  <div ref={profile} className="account-profile-card" data-open={open}
+   onPointerEnter={event=>{if(event.pointerType==='mouse')setOpen(true)}}
+   onPointerLeave={()=>{if(!pinned.current)setOpen(false)}}
+   onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))close()}}
+   onKeyDown={event=>{if(event.key==='Escape'&&open){event.stopPropagation();close();trigger.current?.focus()}}}>
+   <button ref={trigger} type="button" className="account-profile-trigger" aria-expanded={open} aria-controls="account-profile-actions"
+    onClick={()=>{pinned.current=!pinned.current;setOpen(pinned.current)}}>
+    <span className="avatar" aria-hidden="true">{username?.[0]?.toUpperCase()||'A'}</span>
+    <span className="account-profile-identity"><b>{displayLabel(username)}</b><small>{isSuper?'Super Admin':'Staff'}</small></span>
+   </button>
+   <div className="account-profile-reveal" id="account-profile-actions" aria-hidden={!open}>
+    <div className="account-profile-action">
+     <button type="button" className="account-profile-logout" tabIndex={open?0:-1} onClick={()=>{close();onLogout()}}><LogOut size={15} aria-hidden="true"/> Log out</button>
+    </div>
+   </div>
+  </div>
+ </div>;
+}
+
+function PatientAppointmentSwitcher({page,onNavigate}){
+ return <nav className="rd-patient-appointment-switch" aria-label="Patient and appointment screens">
+  <button type="button" aria-current={page==='Patients'?'page':undefined} onClick={()=>onNavigate('Patients')}>Patient Search</button>
+  <button type="button" aria-current={page==='Appointments'?'page':undefined} onClick={()=>onNavigate('Appointments')}>Appointments</button>
+ </nav>;
+}
+
 function App(){
  const [token,setToken]=useState(sessionStorage.getItem('dental_token')||'');const[username,setUsername]=useState('');const [isSuper,setSuper]=useState(false);
  const [feature,setFeature]=useState({chair_ot_enabled:false});
@@ -36,40 +85,129 @@ function App(){
  const navigationRef=useRef([]);
  const [canGoBack,setCanGoBack]=useState(false);
  const[cache,setCache]=useState({}),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState('');
- const api=useCallback(async(path,body,method)=>{const response=await fetch(BASE+'/api'+path,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});let data=await response.json().catch(()=>({}));if(!response.ok){const err=new Error(typeof data.detail==='string'?data.detail:(data.detail?.code==='POSSIBLE_DUPLICATE'?'Possible duplicate patient found. Review matches before proceeding.':'Request failed'));err.detail=data.detail;throw err}return data},[token]);
+ const [entryError,setEntryError]=useState('');
+ const api=useCallback(async(path,body,method)=>{
+  const verb=method||(body?'POST':'GET');
+  let response;
+  try{
+   response=await fetch(BASE+'/api'+path,{method:verb,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  }catch(cause){
+   const message=verb==='GET'?'Could not reach the clinic server at '+BASE+'.':'The clinic server did not respond. The save could not be confirmed. Check the record list before submitting again.';
+   throw new Error(message,{cause});
+  }
+  let data=await response.json().catch(()=>null);
+  if(!response.ok){
+   const detail=data?.detail;
+   const err=new Error(typeof detail==='string'?detail:(detail?.code==='POSSIBLE_DUPLICATE'?'Possible duplicate patient found. Review matches before proceeding.':'The clinic server returned an error (HTTP '+response.status+').'));
+   err.detail=detail;err.status=response.status;throw err;
+  }
+  if(data===null)throw new Error('The clinic server returned an unreadable response.');
+  return data;
+ },[token]);
  const refresh=useCallback(async()=>{if(!token)return;try{const [e,me]=await Promise.all([api('/entities'),api('/me')]);setEntities(e);setUsername(me.username);setSuper(!!me.is_superadmin);setEid(v=>e.some(a=>a.id===v)?v:(e[0]?.id||null));}catch(ex){if(/session|Login|expired/i.test(ex.message)){sessionStorage.removeItem('dental_token');setToken('')}setError(ex.message)}},[api,token]);
  useEffect(()=>{refresh()},[refresh]);
- const load=useCallback(async()=>{if(!eid)return;try{let endpoints=['dashboard','patients','registrations','appointments','doctors','resources','visits','treatments','invoices','receipts','doctor-slots','doctor-slots/monthly','doctor-time-off','doctor-booking-rules','estimates','treatment-sessions'];let results=await Promise.all(endpoints.map(k=>api(`/entities/${eid}/${k}`)));setCache({__eid:eid,...Object.fromEntries(endpoints.map((k,i)=>[k,results[i]]))})}catch(ex){setError(ex.message)}},[api,eid]);
+ const directoryRequest=useRef(0);
+ const load=useCallback(async()=>{
+  const request=++directoryRequest.current;
+  if(!eid)return;
+  const endpoints=['dashboard','patients','registrations','appointments','doctors','resources','visits','treatments','invoices','receipts','doctor-slots','doctor-slots/monthly','doctor-time-off','doctor-booking-rules','estimates','treatment-sessions'];
+  const results=await Promise.allSettled(endpoints.map(key=>api('/entities/'+eid+'/'+key)));
+  if(request!==directoryRequest.current)return;
+  const loaded={},failed={};
+  results.forEach((result,index)=>{
+   const key=endpoints[index];
+   if(result.status==='fulfilled')loaded[key]=result.value;
+   else failed[key]=result.reason.message;
+  });
+  setCache(previous=>({...((previous.__eid===eid)?previous:{}),...loaded,__eid:eid,__failed:failed}));
+  const otherFailure=Object.keys(failed).find(key=>key!=='patients'&&key!=='registrations');
+  if(otherFailure)setError('Could not refresh '+otherFailure+'. '+failed[otherFailure]);
+ },[api,eid]);
  useEffect(()=>{load()},[load]);
  useEffect(()=>{if(eid)api(`/entities/${eid}/features`).then(setFeature).catch(()=>setFeature({chair_ot_enabled:false}))},[api,eid]);
- const post=async(path,body,method)=>{setBusy(true);setError('');setNotice('');try{let result=await api(path,body,method);setNotice(result.message||'Saved successfully');await refresh();await load();return result}catch(ex){setError(ex.message);return null}finally{setBusy(false)}};
+ const post=async(path,body,method,onFailure,validateResult)=>{
+  setBusy(true);setError('');setEntryError('');setNotice('');
+  try{
+   const result=await api(path,body,method);
+   validateResult?.(result);
+   setNotice(result.message||'Saved successfully');
+   await refresh();await load();
+   return result;
+  }catch(error){
+   setError(error.message);setEntryError(error.message);onFailure?.(error.message);
+   return null;
+  }finally{setBusy(false)}
+ };
  // Browser Back restores previous page/patient context (without re-creating records).
  useEffect(()=>{const handler=()=>{const previous=navigationRef.current.pop();if(previous&&previous.eid===eid){setPage(previous.page);setPatientId(previous.patientId);setCanGoBack(navigationRef.current.length>0)}};window.addEventListener('popstate',handler);return()=>window.removeEventListener('popstate',handler)},[eid]);
  const logout=async()=>{try{await api('/logout',{},'POST')}catch(_){/* Still clear local session if API is unavailable. */}finally{try{Object.keys(localStorage).filter(k=>k.startsWith('rd-clinical-draft-v1:')).forEach(k=>localStorage.removeItem(k))}catch(_){/* Browser storage may be blocked. */}sessionStorage.removeItem('rd-recovery-secret-v1');sessionStorage.removeItem('dental_token');setToken('');setCache({});setEid(null)}};
  if(!token)return <Login onLogin={async(user,password,otp)=>{try{setError('');const resp=await fetch(BASE+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:user,password,otp:otp||null})});const data=await resp.json();if(!resp.ok)throw Error(data.detail||'Login failed');await establishRecoverySecret(user,password);sessionStorage.setItem('dental_token',data.token);setToken(data.token)}catch(e){setError(e.message)}}} error={error}/>;
  const entity=entities.find(x=>x.id===eid);
- const common={eid,post,busy,cache:cache.__eid===eid?cache:{},entity,entities,isSuper,api,feature,patientId,token};
+ const common={eid,username,post,busy,cache:cache.__eid===eid?cache:{},entity,entities,isSuper,api,feature,patientId,token};
  const remember=()=>{navigationRef.current.push({page,patientId,eid});if(navigationRef.current.length>50)navigationRef.current.shift();setCanGoBack(true);window.history.pushState({rdNavigation:true},'','#'+encodeURIComponent(page).replace(/%20/g,'-'))};
  const openPatient=id=>{remember();if(id===null||id===undefined||id===''){setPage('Patients');setPatientId(null)}else{setPatientId(Number(id));setPage('Patient Dashboard')}setSidebar(false);setError('');setNotice('')};
  const goPage=name=>{if(page===name)return;remember();setPage(name);/* Keep current patient context for treatment, estimate and billing modules. */if(name==='Dashboard'||name==='Patients')setPatientId(null);setSidebar(false);setError('');setNotice('')};
  const goBack=()=>{const previous=navigationRef.current.pop();if(previous&&previous.eid===eid){setPage(previous.page);setPatientId(previous.patientId);setCanGoBack(navigationRef.current.length>0)}else{setPage('Patients');setPatientId(null);setCanGoBack(false)}setSidebar(false)};
 
- return <div className="app-shell">
- <aside className={'side '+(sidebar?'open':'')}><div className="brand"><img src="/rajan-brand.png" alt="Rajan Dental"/></div><nav>{items.filter(([name])=>(name!=='PostgreSQL Pilot'||isSuper)&&(name!=='Staff Access'||isSuper)&&(name!=='Advance Transfers'||isSuper)&&(name!=='Procedure & Pricing'||isSuper)&&(name!=='Clinical Text Templates'||isSuper)&&(name!=='Bulk Import'||isSuper)&&(name!=='Chairs & OT'||feature.chair_ot_enabled)).map(([name,Icon])=><button key={name} className={page===name?'nav active':'nav'} onClick={()=>goPage(name)}><Icon size={19}/><span>{name}</span></button>)}</nav><div className="side-footer"><div className="app-version" aria-label={`Application version ${APP_VERSION}`}>Rajan Dental · {APP_VERSION}</div><div className="side-hint"><ShieldCheck size={17}/> Entity-isolated workspace</div><button className="logout" onClick={logout}><LogOut size={18}/> Log out</button></div></aside>
+ return <EntryStatusContext.Provider value={{busy,notice,error:entryError}}><div className="app-shell">
+ <aside className={'side '+(sidebar?'open':'')}><div className="brand"><img src="/rajan-brand.png" alt="Rajan Dental"/></div><nav>{items.filter(([name])=>(name!=='PostgreSQL Pilot'||isSuper)&&(name!=='Staff Access'||isSuper)&&(name!=='Advance Transfers'||isSuper)&&(name!=='Procedure & Pricing'||isSuper)&&(name!=='Clinical Text Templates'||isSuper)&&(name!=='Bulk Import'||isSuper)&&(name!=='Chairs & OT'||feature.chair_ot_enabled)).map(([name,Icon])=><button key={name} className={page===name?'nav active':'nav'} onClick={()=>goPage(name)}><Icon size={19}/><span>{name}</span></button>)}</nav></aside>
  {sidebar&&<div className="overlay" onClick={()=>setSidebar(false)}/>}
- <main className="main"><header className="topbar"><div className="top-start"><button className="icon-btn mobile-toggle" onClick={()=>setSidebar(true)}><Menu size={22}/></button><select aria-label="Select active entity" className="entity-select" value={eid||''} onChange={e=>{setEid(Number(e.target.value));setPatientId(null);setPage('Dashboard');setNotice('');setError('')}}>{entities.map(x=><option key={x.id} value={x.id}>{x.name.replace(/^Rajan Dental\s*[–-]\s*/i,'')} ({x.code})</option>)}</select></div><div className="top-right"><div className="global-search"><Search size={17}/><input placeholder="Search patients…" value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){goPage('Patients')}}}/></div><div className="profile"><span className="avatar">{username?.[0]?.toUpperCase()||'A'}</span><span><b>{displayLabel(username)}</b><small>{isSuper?'Super Admin':'Staff'}</small></span></div></div></header>
- <div className={`content ${page==='Dashboard'?'content--dashboard':(['Staff Access','Staff Accounts','Account Security','Doctor Identity Links','Clinical Text Templates','Advance Transfers'].includes(page)?'content--compact':['Procedure & Pricing','Bulk Import','Entities','Chairs & OT','Doctor Slots'].includes(page)?'content--medium':'content--wide')}`}><div className="pagehead"><div><div className="eyebrow bread"><button type="button" onClick={()=>goPage('Dashboard')}>{entity?.name||'Choose your entity'}</button><ChevronRight size={13}/>{page==='Patient Dashboard'?<><button type="button" onClick={()=>goPage('Patients')}>Patients</button><ChevronRight size={13}/><span>Patient Dashboard</span></>:<span>{page}</span>}</div><h1>{page==='Dashboard'?((new Date().getHours()<12?'Good morning':new Date().getHours()<17?'Good afternoon':'Good evening')+', '+displayLabel(username)):page==='Patient Dashboard'?'Patient Dashboard':page}</h1><p>{page==='Dashboard'?"Here's what's happening at your practice today.":page==='Entities'?'Create new legally independent clinics and trusts.':page==='Patient Dashboard'?'Complete clinical and billing history of the selected patient.':'Manage '+page.toLowerCase()+' in the selected entity.'}</p></div><div className="header-mark">✦</div></div>
+ <main className="main"><header className="topbar"><div className="top-start"><button className="icon-btn mobile-toggle" onClick={()=>setSidebar(true)}><Menu size={22}/></button><select aria-label="Select active entity" className="entity-select" value={eid||''} onChange={e=>{setEid(Number(e.target.value));setPatientId(null);setPage('Dashboard');setNotice('');setError('')}}>{entities.map(x=><option key={x.id} value={x.id}>{x.name.replace(/^Rajan Dental\s*[–-]\s*/i,'')} ({x.code})</option>)}</select></div><div className="top-right"><div className="global-search"><Search size={17}/><input aria-label="Search patients by UHID or Temporary ID" placeholder="Search patients or Temp ID…" value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){goPage('Patients')}}}/></div><AccountProfile username={username} isSuper={isSuper} onLogout={logout}/></div></header>
+ <div className={`content ${page==='Dashboard'?'content--dashboard':(['Staff Access','Staff Accounts','Account Security','Doctor Identity Links','Clinical Text Templates','Advance Transfers'].includes(page)?'content--compact':['Procedure & Pricing','Bulk Import','Entities','Chairs & OT','Doctor'].includes(page)?'content--medium':'content--wide')}`}>{!['Patients','Appointments'].includes(page)&&<div className="pagehead"><div><div className="eyebrow bread"><button type="button" onClick={()=>goPage('Dashboard')}>{entity?.name||'Choose your entity'}</button><ChevronRight size={13}/>{page==='Patient Dashboard'?<><button type="button" onClick={()=>goPage('Patients')}>Patients</button><ChevronRight size={13}/><span>Patient Dashboard</span></>:<span>{page}</span>}</div><h1>{page==='Dashboard'?((new Date().getHours()<12?'Good morning':new Date().getHours()<17?'Good afternoon':'Good evening')+', '+displayLabel(username)):page==='Patient Dashboard'?'Patient Dashboard':page}</h1><p>{page==='Dashboard'?"Here's what's happening at your practice today.":page==='Entities'?'Create new legally independent clinics and trusts.':page==='Patient Dashboard'?'Complete clinical and billing history of the selected patient.':page==='Doctor'?'Add doctors, set appointment slots, and manage doctor time off.':'Manage '+page.toLowerCase()+' in the selected entity.'}</p></div><div className="header-mark">✦</div></div>}
+ {['Patients','Appointments'].includes(page)&&<PatientAppointmentSwitcher page={page} onNavigate={goPage}/>}
  {notice&&<div className="alert success"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')}><X size={15}/></button></div>}{error&&<div className="alert danger">{error}<button onClick={()=>setError('')}><X size={15}/></button></div>}
- {!eid?<Empty text="No entity assigned to your account. Ask an administrator to assign access."/>:page==='Patient Dashboard'?<PatientWorkspace {...common} token={token} patientId={patientId} onBack={goBack} onHome={()=>goPage('Dashboard')}/>:page==='Dashboard'?<Dashboard {...common} go={goPage} openPatient={openPatient}/>:page==='Account Security'?<AccountSecurity api={api} onRevoked={()=>{sessionStorage.removeItem('dental_token');setToken('')}}/>:page==='Activity Log'?<ActivityLog api={api} eid={eid}/>:page==='PostgreSQL Pilot'?<PgPilot api={api} eid={eid}/>:page==='Entities'?<Entities {...common} entities={entities} onFeaturesChanged={()=>api(`/entities/${eid}/features`).then(setFeature)}/>:page==='Doctor Identity Links'?<DoctorIdentityLinks {...common} entities={entities}/>:page==='Doctor Slots'?<DoctorSlots {...common}/>:page==='Estimates'?<><EstimateBuilder {...common}/><details className="legacy-details"><summary>Previous estimate records (legacy)</summary><Estimates {...common}/></details></>:page==='Consents'?<Consents {...common}/>:page==='Documents'?<Documents {...common} token={token}/>:page==='Staff Accounts'?<StaffAccounts {...common}/>:page==='Staff Access'?<StaffMultiAccess {...common} entities={entities}/>:page==='Advance Transfers'?<SuperAdvanceTransfers {...common}/>:page==='Procedure & Pricing'?<PricingAdmin {...common}/>:page==='Clinical Text Templates'?<ClinicalTemplatesAdmin {...common}/>:page==='Bulk Import'?<BulkTemplateAdmin {...common}/>:page==='MIS Reports'?<TreatmentMIS {...common}/>:page==='Patients'?<Patients {...common} search={search} openPatient={openPatient}/>:page==='Patient Overview'?<PatientOverview {...common}/>:page==='Appointments'?<Appointments {...common} openPatient={openPatient}/>:page==='Clinical'?<Clinical {...common}/>:page==='Clinical Notes'?<ClinicalNotes {...common}/>:page==='Dental Chart'?<DentalChart {...common}/>:page==='Treatment Sessions'?<TreatmentSessions {...common}/>:page==='Treatment Plan'?<><PlanBuilder {...common}/><details className="legacy-details"><summary>Previous treatment records (legacy)</summary><Treatments {...common}/></details></>:page==='Billing'?<><InvoiceBuilder {...common}/><details className="legacy-details"><summary>Previous billing records (legacy)</summary><Billing {...common}/></details></>:page==='Credit Notes'?<CreditNotes {...common}/>:page==='Refund Register'?<RefundRegister {...common}/>:page==='Finance Summary'?<FinanceSummary {...common}/>:page==='Payments'?<><AdvanceCenter {...common}/><details className="legacy-details"><summary>Previous payment records (legacy)</summary><Payments {...common}/></details></>:page==='Chairs & OT'?<Resources {...common}/>:null}
+ {!eid?<Empty text="No entity assigned to your account. Ask an administrator to assign access."/>:page==='Patient Dashboard'?<PatientWorkspace {...common} token={token} patientId={patientId} onBack={goBack} onHome={()=>goPage('Dashboard')}/>:page==='Dashboard'?<Dashboard {...common} go={goPage} openPatient={openPatient}/>:page==='Account Security'?<AccountSecurity api={api} onRevoked={()=>{sessionStorage.removeItem('dental_token');setToken('')}}/>:page==='Activity Log'?<ActivityLog api={api} eid={eid}/>:page==='PostgreSQL Pilot'?<PgPilot api={api} eid={eid}/>:page==='Entities'?<Entities {...common} entities={entities} onFeaturesChanged={()=>api(`/entities/${eid}/features`).then(setFeature)}/>:page==='Doctor Identity Links'?<DoctorIdentityLinks {...common} entities={entities}/>:page==='Doctor'?<DoctorDirectory key={eid} {...{eid,entity,cache:common.cache,post,busy}}/>:page==='Estimates'?<><EstimateBuilder {...common}/><details className="legacy-details"><summary>Previous estimate records (legacy)</summary><Estimates {...common}/></details></>:page==='Consents'?<Consents {...common}/>:page==='Documents'?<Documents {...common} token={token}/>:page==='Staff Accounts'?<StaffAccounts {...common}/>:page==='Staff Access'?<StaffMultiAccess {...common} entities={entities}/>:page==='Advance Transfers'?<SuperAdvanceTransfers {...common}/>:page==='Procedure & Pricing'?<PricingAdmin {...common}/>:page==='Clinical Text Templates'?<ClinicalTemplatesAdmin {...common}/>:page==='Bulk Import'?<BulkTemplateAdmin key={eid} {...{eid,token,entity,isSuper}}/>:page==='MIS Reports'?<TreatmentMIS {...common}/>:page==='Patients'?<Patients {...common} search={search} setSearch={setSearch} openPatient={openPatient} onHome={()=>goPage('Dashboard')}/>:page==='Patient Overview'?<PatientOverview {...common}/>:page==='Appointments'?<Appointments {...common} openPatient={openPatient} onHome={()=>goPage('Dashboard')}/>:page==='Clinical'?<Clinical {...common}/>:page==='Clinical Notes'?<ClinicalNotes {...common}/>:page==='Dental Chart'?<DentalChart {...common}/>:page==='Treatment Sessions'?<TreatmentSessions {...common}/>:page==='Treatment Plan'?<><PlanBuilder {...common}/><details className="legacy-details"><summary>Previous treatment records (legacy)</summary><Treatments {...common}/></details></>:page==='Billing'?<><InvoiceBuilder {...common}/><details className="legacy-details"><summary>Previous billing records (legacy)</summary><Billing {...common}/></details></>:page==='Credit Notes'?<CreditNotes {...common}/>:page==='Refund Register'?<RefundRegister {...common}/>:page==='Finance Summary'?<FinanceSummary {...common}/>:page==='Payments'?<><AdvanceCenter {...common}/><details className="legacy-details"><summary>Previous payment records (legacy)</summary><Payments {...common}/></details></>:page==='Chairs & OT'?<Resources {...common}/>:null}
  </div><footer className="footer">Rajan Dental · {APP_VERSION} · <span style={{fontWeight:600,color:"#a64b20"}}>Designed by Giri</span> · No real patient data</footer></main>
- <div className="bottom-nav">{[['Dashboard',LayoutDashboard],['Appointments',CalendarDays],['Doctor Slots',CalendarClock],['Patients',Users],['Billing',ReceiptText]].map(([name,Icon])=><button className={page===name?'active':''} key={name} onClick={()=>goPage(name)}><Icon size={20}/><span>{name}</span></button>)}</div></div>
+ <div className="bottom-nav">{[['Dashboard',LayoutDashboard],['Appointments',CalendarDays],['Doctor',DoctorIcon],['Patients',Users],['Billing',ReceiptText]].map(([name,Icon])=><button className={page===name?'active':''} key={name} onClick={()=>goPage(name)}><Icon size={20}/><span>{name}</span></button>)}</div></div></EntryStatusContext.Provider>
+}
+
+const patientBillingTabs=['Treatment Plan','Estimates','Invoices','Payments'];
+
+function PatientBillingTabs({tab,onSelect,props}){
+ const id=useId(),buttons=useRef([]);
+ const content={
+  'Treatment Plan':<><PlanBuilder {...props}/><details className="legacy-details"><summary>Previous treatment records</summary><Treatments {...props}/></details></>,
+  'Estimates':<><EstimateBuilder {...props}/><details className="legacy-details"><summary>Previous estimate records</summary><Estimates {...props}/></details></>,
+  'Invoices':<><InvoiceBuilder {...props}/><details className="legacy-details"><summary>Previous billing records</summary><Billing {...props}/></details></>,
+  'Payments':<><AdvanceCenter {...props}/><details className="legacy-details"><summary>Previous payment records</summary><Payments {...props}/></details></>
+ };
+ return <>
+  <div role="tablist" aria-label="Patient billing sections" className="rd-patient-appointment-switch rd-patient-billing-switch">
+   {patientBillingTabs.map((label,index)=><button type="button" key={label} id={id+'-'+index} role="tab"
+    ref={element=>{buttons.current[index]=element}} aria-controls={id+'-panel'} aria-selected={tab===label} tabIndex={tab===label?0:-1}
+    onClick={()=>onSelect(label)} onKeyDown={event=>{
+     const last=patientBillingTabs.length-1;
+     const next={ArrowLeft:index===0?last:index-1,ArrowRight:index===last?0:index+1,Home:0,End:last}[event.key];
+     if(next===undefined)return;
+     event.preventDefault();
+     onSelect(patientBillingTabs[next]);
+     buttons.current[next]?.focus();
+    }}>{label}</button>)}
+  </div>
+  <div role="tabpanel" id={id+'-panel'} aria-labelledby={id+'-'+patientBillingTabs.indexOf(tab)} tabIndex={0}>
+   <React.Fragment key={tab}>{content[tab]}</React.Fragment>
+  </div>
+ </>;
 }
 
 function PatientWorkspace({patientId,cache,eid,api,post,busy,entity,token,onBack,onHome,feature}){
- const [section,setSection]=useState('Patient Overview');
- useEffect(()=>setSection('Patient Overview'),[patientId,eid]);
- const patient=(cache.patients||[]).find(p=>p.id===Number(patientId));
- if(!patient)return <Card><Heading title="Patient unavailable"/><p className="helper">This patient does not exist in the selected entity or their record is still loading.</p><button className="outline" onClick={onBack}>Back to patients</button></Card>;
+ const [section,setSection]=useState('Patient Overview'),[billingTab,setBillingTab]=useState(patientBillingTabs[0]);
+ const showBilling=tab=>{setBillingTab(tab);setSection('Billing')};
+ useEffect(()=>{setSection('Patient Overview');setBillingTab(patientBillingTabs[0])},[patientId,eid]);
+ const cachedPatient=(cache.patients||[]).find(p=>p.id===Number(patientId));
+ const [lookup,setLookup]=useState(null);
+ const apiPath='/entities/'+eid+'/patients/'+patientId;
+ const patientCacheVersion=cache.patients;
+ useEffect(()=>{
+  if(cachedPatient)return;
+  let active=true;
+  api(apiPath).then(record=>{if(active)setLookup({apiPath,record})})
+   .catch(error=>{if(active)setLookup({apiPath,error:error.message})});
+  return()=>{active=false};
+ },[api,apiPath,cachedPatient,patientCacheVersion]);
+ const currentLookup=lookup?.apiPath===apiPath?lookup:null;
+ const patient=cachedPatient||currentLookup?.record;
+ if(!patient)return <Card><Heading title={currentLookup?.error?'Patient unavailable':'Loading patient…'}/>{currentLookup?.error&&<p className="helper">{currentLookup.error}</p>}<button className="outline" onClick={onBack}>Back to patients</button></Card>;
  const visits=(cache.visits||[]).filter(v=>v.patient_id===patient.id),visitIds=new Set(visits.map(v=>v.id));
  const patientCache={...cache,patients:[patient],visits,appointments:(cache.appointments||[]).filter(a=>a.patient_id===patient.id),treatments:(cache.treatments||[]).filter(t=>visitIds.has(t.visit_id)),invoices:(cache.invoices||[]).filter(i=>i.patient_id===patient.id),receipts:(cache.receipts||[]).filter(r=>r.patient_id===patient.id),estimates:(cache.estimates||[]).filter(e=>e.patient_id===patient.id)};
  const treatmentIds=new Set(patientCache.treatments.map(t=>t.id));
@@ -77,12 +215,12 @@ function PatientWorkspace({patientId,cache,eid,api,post,busy,entity,token,onBack
  const props={cache:patientCache,eid,api,post,busy,entity,patientId:patient.id,token};
  const due=patientCache.invoices.reduce((total,invoice)=>total+(invoice.balance_paise||0),0);
  const content={
-  'Patient Overview':<PatientOverview {...props}/>,'Patient Profile':<PatientProfileEditor record={patient} eid={eid} api={api} post={post} busy={busy}/>,'Visits & Diagnosis':<Clinical {...props}/>,'Clinical Notes':<ClinicalNotes {...props}/>,'Dental Chart':<DentalChart {...props}/>,'Treatment Sessions':<TreatmentSessions {...props}/>,'Treatment Plan':<><PlanBuilder {...props}/><details className="legacy-details"><summary>Previous treatment records</summary><Treatments {...props}/></details></>,'Estimates':<><EstimateBuilder {...props}/><details className="legacy-details"><summary>Previous estimate records</summary><Estimates {...props}/></details></>,'Consents':<Consents {...props}/>,'Documents':<Documents {...props} token={token}/>,'Billing':<><InvoiceBuilder {...props}/><details className="legacy-details"><summary>Previous billing records</summary><Billing {...props}/></details></>,'Payments':<><AdvanceCenter {...props}/><details className="legacy-details"><summary>Previous payment records</summary><Payments {...props}/></details></>,
+  'Patient Overview':<PatientOverview {...props}/>,'Patient Profile':<><PatientMedicalHistory key={eid+'-'+patient.id} api={api} eid={eid} patientId={patient.id}/><PatientProfileEditor record={patient} eid={eid} api={api} post={post} busy={busy}/></>,'Visits & Diagnosis':<Clinical {...props}/>,'Clinical Notes':<ClinicalNotes {...props}/>,'Dental Chart':<DentalChart {...props}/>,'Treatment Sessions':<TreatmentSessions {...props}/>,'Consents':<Consents {...props}/>,'Documents':<Documents {...props} token={token}/>,'Billing':<PatientBillingTabs tab={billingTab} onSelect={setBillingTab} props={props}/>,
   'Appointments':<Card><Heading title="Patient appointments"/><div className="table-wrap"><table><thead><tr><th>Date / Time</th><th>Doctor</th>{feature?.chair_ot_enabled&&<th>Chair / OT</th>}<th>Status</th><th>Reason</th></tr></thead><tbody>{patientCache.appointments.map(a=><tr key={a.id}><td>{new Date(a.start_time).toLocaleString('en-IN')}</td><td>{a.doctor_name}</td>{feature?.chair_ot_enabled&&<td>{a.resource_name||'—'}</td>}<td><span className="pill">{a.status}</span></td><td>{a.reason||'—'}</td></tr>)}</tbody></table>{!patientCache.appointments.length&&<Empty text="No appointments for this patient."/>}</div></Card>
  };
  return <div className="patient-workspace">
-  <div className="patient-banner"><div className="patient-banner-main"><button type="button" className="outline patient-back" onClick={onBack}>← All Patients</button><div className="patient-identity"><div className="patient-avatar"><Users size={25}/></div><div><h2>{patient.name}</h2><div className="patient-meta"><span><b>UHID</b> {patient.uhid}</span><span><b>Phone</b> {patient.phone||'—'}</span><span><b>Entity</b> {entity?.name}</span></div></div></div></div><div className="patient-balance"><small>Outstanding balance</small><strong>{rupees(due)}</strong><small>{visits.length} visits · {patientCache.treatments.length} treatments</small></div></div>
-  <div className="patient-finance-banner"><PatientFinanceCards api={api} eid={eid} pid={patient.id} onShowInvoices={()=>setSection('Billing')} onShowAdvance={()=>setSection('Payments')}/></div><div className="patient-workspace-body"><nav className="patient-menu" aria-label="Selected patient sections"><div className="patient-menu-title">PATIENT DASHBOARD</div>{patientMenu.map(([label,Icon])=><button type="button" key={label} className={'patient-menu-link '+(section===label?'active':'')} onClick={()=>setSection(label)} aria-current={section===label?'page':undefined}><Icon size={17}/><span>{label}</span></button>)}</nav><section className="patient-panel" aria-label={section}><div className="patient-panel-heading"><div><span className="eyebrow bread"><button onClick={onHome}>{entity?.name}</button><ChevronRight size={13}/><button onClick={onBack}>Patients</button><ChevronRight size={13}/><button onClick={()=>setSection('Patient Overview')}>{patient.uhid} / Patient Dashboard</button><ChevronRight size={13}/><span>{section}</span></span><h2>{section}</h2></div></div><div key={section+patient.id}>{content[section]}</div></section></div>
+  <div className="patient-banner"><div className="patient-banner-main"><button type="button" className="outline patient-back" onClick={onBack}>← All Patients</button><div className="patient-identity"><div className="patient-avatar"><Users size={25}/></div><div><h2 className="patient-name-with-badges">{patient.name}<PatientBadges mask={patient.badge_mask}/></h2><div className="patient-meta"><span><b>UHID</b> {patient.uhid}</span><span><b>Phone</b> {patient.phone||'—'}</span><span><b>Entity</b> {entity?.name}</span></div></div></div></div><div className="patient-balance"><small>Outstanding balance</small><strong>{rupees(due)}</strong><small>{visits.length} visits · {patientCache.treatments.length} treatments</small></div></div>
+  <div className="patient-finance-banner"><PatientFinanceCards api={api} eid={eid} pid={patient.id} onShowInvoices={()=>showBilling('Invoices')} onShowAdvance={()=>showBilling('Payments')}/></div><div className="patient-workspace-body"><nav className="patient-menu" aria-label="Selected patient sections"><div className="patient-menu-title">PATIENT DASHBOARD</div>{patientMenu.map(([label,Icon])=><button type="button" key={label} className={'patient-menu-link '+(section===label?'active':'')} onClick={()=>{if(label==='Billing'&&section!=='Billing')showBilling(patientBillingTabs[0]);else setSection(label)}} aria-current={section===label?'page':undefined}><Icon size={17}/><span>{label}</span></button>)}</nav><section className="patient-panel" aria-label={section}><div className="patient-panel-heading"><div><span className="eyebrow bread"><button onClick={onHome}>{entity?.name}</button><ChevronRight size={13}/><button onClick={onBack}>Patients</button><ChevronRight size={13}/><button onClick={()=>setSection('Patient Overview')}>{patient.uhid} / Patient Dashboard</button><ChevronRight size={13}/><span>{section}</span></span><h2>{section}</h2></div></div><div key={section+patient.id}>{content[section]}</div></section></div>
  </div>;
 }
 
@@ -109,10 +247,10 @@ function ActivityLog({api,eid}){
 
 function Login({onLogin,error}){const[user,setUser]=useState('admin'),[pw,setPw]=useState(''),[otp,setOtp]=useState('');return <div className="login-bg"><form className="login-card" onSubmit={e=>{e.preventDefault();onLogin(user,pw,otp)}}><div className="login-mark">✦</div><div className="login-brand">RAJAN <span>Dental</span></div><h1>Welcome back</h1><p>Sign in to your clinic workspace</p>{error&&<div className="alert danger">{error}</div>}<label>Username<input autoComplete="username" value={user} onChange={e=>setUser(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" value={pw} onChange={e=>setPw(e.target.value)} required/></label><label>Authenticator code (when MFA enabled)<input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value)} placeholder="6-digit code" /></label><button className="primary" type="submit">Sign in <ArrowRight size={17}/></button><small>Development build. Admin password is set during backend bootstrap.</small></form></div>}
 
-function Drawer({title,open,onClose,children}){
+function Drawer({title,open,onClose,children,className='',dismissOnBackdrop=true,repeatEntry=false,feedbackKey}){
  useEffect(()=>{if(!open)return;const key=e=>{if(e.key==='Escape')onClose()};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)},[open,onClose]);
  if(!open)return null;
- return <div className="drawer-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}><aside className="entry-drawer" role="dialog" aria-modal="true" aria-label={title}><div className="drawer-heading"><h2>{title}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close form"><X size={22}/></button></div>{children}</aside></div>;
+ return <div className="drawer-backdrop" onMouseDown={e=>{if(dismissOnBackdrop&&!repeatEntry&&e.target===e.currentTarget)onClose()}}><aside className={'entry-drawer '+className} role="dialog" aria-modal="true" aria-label={title}><div className="drawer-heading"><h2>{title}</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="Close form"><X size={22}/></button></div>{repeatEntry?<RepeatEntryContent feedbackKey={feedbackKey}>{children}</RepeatEntryContent>:children}</aside></div>;
 }
 function NewAction({children,onClick}){return <button className="primary new-action" type="button" onClick={onClick}><Plus size={16}/>{children}</button>}
 
@@ -154,7 +292,7 @@ function Dashboard({cache,go,openPatient,feature,entity}){
    <Card className="rd-dashboard-appointments"><Heading title={`Today's Appointments (${todayAppointments.length})`} action={<button className="link" onClick={()=>go('Appointments')}>View all <ArrowRight size={16}/></button>}/>
     <div className="table-wrap"><table><thead><tr><th>Time</th><th>Patient</th><th>Doctor</th><th>Status</th></tr></thead><tbody>{todaysAppointments.slice(0,7).map(a=><tr key={a.id} {...patientRowProps(a,openPatient,()=>go('Patients'))}><td>{fmtTime(a.start_time)}</td><td>{a.patient_name||'Pending registration'}</td><td>{a.doctor_name||'—'}</td><td><span className="pill">{a.status||'Booked'}</span></td></tr>)}</tbody></table>{!todaysAppointments.length&&<Empty text="No appointments scheduled for today."/>}</div>
    </Card>
-   <Card className="rd-dashboard-doctors"><Heading title="Today's Doctor Schedule" action={<button className="link" onClick={()=>go('Doctor Slots')}>View all <ArrowRight size={16}/></button>}/>
+   <Card className="rd-dashboard-doctors"><Heading title="Today's Doctor Schedule" action={<button className="link" onClick={()=>go('Doctor')}>View all <ArrowRight size={16}/></button>}/>
     <div className="rd-doctor-list">{activeDoctors.map(name=>{const scheduled=todayAppointments.filter(a=>a.doctor_name===name).sort((x,y)=>String(x.start_time).localeCompare(String(y.start_time)));return <div className="rd-doctor-card" key={name}><div className="rd-doctor-title"><span className="rd-doctor-icon"><Stethoscope size={18}/></span><strong>{name}</strong><span className="pill">{scheduled.length} appts</span></div><div className="rd-doctor-slots">{scheduled.slice(0,3).map(a=><button key={a.id} type="button" onClick={()=>a.patient_id?openPatient(a.patient_id):go('Appointments')}><span>{fmtTime(a.start_time)}</span><span>{a.patient_name||a.reason||'Appointment'}</span></button>)}</div></div>})}{!activeDoctors.length&&<Empty text="No doctor appointments scheduled today."/>}</div>
    </Card>
    <Card className="rd-dashboard-quick"><Heading title="Quick Actions"/><div className="rd-quick-list">{[['New Patient','Patients',Users],['Appointments','Appointments',CalendarDays],['Create Invoice','Billing',ReceiptText],['Record Payment','Payments',Wallet]].map(([name,to,Icon])=><button key={name} type="button" onClick={()=>go(to)}><span className="rd-quick-icon"><Icon size={20}/></span><span>{name}</span><ChevronRight size={16}/></button>)}</div></Card>
@@ -167,7 +305,7 @@ function Dashboard({cache,go,openPatient,feature,entity}){
  </div>;
 }
 
-function Entities({entities,isSuper,post,busy,eid,api,feature,onFeaturesChanged}){const [entityOpen,setEntityOpen]=useState(false);const [f,setF]=useState({name:'',code:'',kind:'clinic',chairs:0,ots:0});return <div><div className="patient-action-bar">{isSuper&&<NewAction onClick={()=>setEntityOpen(true)}>New Entity</NewAction>}</div><Card><Heading title="Your entities"/><div className="entity-list">{entities.map(e=><div className="entity-row" key={e.id}><span className="entity-emblem"><Building2 size={21}/></span><div><b>{e.name}</b><small>{e.code} · {e.kind} · {e.chairs} chairs · {e.ots} OTs</small></div><span className="pill green">Active</span></div>)}</div><p className="helper">Separate patient identities, clinical histories, invoice sequences, receipts, and appointment resources. Switching entities does not merge records.</p></Card>{isSuper&&<Card><Heading title="Super Admin · Feature settings"/><p className="helper">Control optional chair and operation theatre functionality for the current entity. Disabled by default; existing data is preserved.</p><label className="feature-toggle"><input type="checkbox" checked={!!feature?.chair_ot_enabled} onChange={async e=>{const next=e.target.checked;await api(`/entities/${eid}/features`,{chair_ot_enabled:next},'PUT');onFeaturesChanged?.()}}/> Enable Chair & OT features for this entity</label></Card>}<Drawer open={entityOpen} title="New Independent Entity" onClose={()=>setEntityOpen(false)}><Card>{!isSuper?<Empty text="Only a super administrator can create a new entity."/>:<form onSubmit={async e=>{e.preventDefault();let r=await post('/entities',f);if(r){setF({name:'',code:'',kind:'clinic',chairs:0,ots:0});setEntityOpen(false)}}} className="form-grid"><Field label="Entity name"><input required value={f.name} onChange={e=>setF({...f,name:sentenceCase(e.target.value)})} placeholder="Example: Rajan Dental – Branch 2"/></Field><Field label="Unique prefix (2–12 characters)"><input required value={f.code} maxLength={12} onChange={e=>setF({...f,code:e.target.value.toUpperCase()})} placeholder="RD2"/></Field><Field label="Entity type"><select value={f.kind} onChange={e=>setF({...f,kind:e.target.value})}><option value="clinic">Dental clinic</option><option value="trust">Charity trust</option><option value="other">Other</option></select></Field><div className="inline-2"><Field label="Chairs"><input type="number" min="0" max="100" value={f.chairs} onChange={e=>setF({...f,chairs:Number(e.target.value)})}/></Field><Field label="OTs"><input type="number" min="0" max="30" value={f.ots} onChange={e=>setF({...f,ots:Number(e.target.value)})}/></Field></div><button disabled={busy} className="primary"><Plus size={17}/> Create independent entity</button><p className="helper">Creates dedicated chairs/OTs and independent identifiers. Access is granted to the creating administrator only; assign other users explicitly.</p></form>}</Card></Drawer></div>}
+function Entities({entities,isSuper,post,busy,eid,api,feature,onFeaturesChanged}){const [entityOpen,setEntityOpen]=useState(false);const [f,setF]=useState({name:'',code:'',kind:'clinic',chairs:0,ots:0});return <div><div className="patient-action-bar">{isSuper&&<NewAction onClick={()=>setEntityOpen(true)}>New Entity</NewAction>}</div><Card><Heading title="Your entities"/><div className="entity-list">{entities.map(e=><div className="entity-row" key={e.id}><span className="entity-emblem"><Building2 size={21}/></span><div><b>{e.name}</b><small>{e.code} · {e.kind} · {e.chairs} chairs · {e.ots} OTs</small></div><span className="pill green">Active</span></div>)}</div><p className="helper">Separate patient identities, clinical histories, invoice sequences, receipts, and appointment resources. Switching entities does not merge records.</p></Card>{isSuper&&<Card><Heading title="Super Admin · Feature settings"/><p className="helper">Control optional chair and operation theatre functionality for the current entity. Disabled by default; existing data is preserved.</p><label className="feature-toggle"><input type="checkbox" checked={!!feature?.chair_ot_enabled} onChange={async e=>{const next=e.target.checked;await api(`/entities/${eid}/features`,{chair_ot_enabled:next},'PUT');onFeaturesChanged?.()}}/> Enable Chair & OT features for this entity</label></Card>}<Drawer repeatEntry open={entityOpen} title="New Independent Entity" onClose={()=>setEntityOpen(false)}><Card>{!isSuper?<Empty text="Only a super administrator can create a new entity."/>:<form onSubmit={async e=>{e.preventDefault();let r=await post('/entities',f);if(r){setF({name:'',code:'',kind:'clinic',chairs:0,ots:0})}}} className="form-grid"><Field label="Entity name"><input required value={f.name} onChange={e=>setF({...f,name:sentenceCase(e.target.value)})} placeholder="Example: Rajan Dental – Branch 2"/></Field><Field label="Unique prefix (2–12 characters)"><input required value={f.code} maxLength={12} onChange={e=>setF({...f,code:e.target.value.toUpperCase()})} placeholder="RD2"/></Field><Field label="Entity type"><select value={f.kind} onChange={e=>setF({...f,kind:e.target.value})}><option value="clinic">Dental clinic</option><option value="trust">Charity trust</option><option value="other">Other</option></select></Field><div className="inline-2"><Field label="Chairs"><input type="number" min="0" max="100" value={f.chairs} onChange={e=>setF({...f,chairs:Number(e.target.value)})}/></Field><Field label="OTs"><input type="number" min="0" max="30" value={f.ots} onChange={e=>setF({...f,ots:Number(e.target.value)})}/></Field></div><button disabled={busy} className="primary"><Plus size={17}/> Create independent entity</button><p className="helper">Creates dedicated chairs/OTs and independent identifiers. Access is granted to the creating administrator only; assign other users explicitly.</p></form>}</Card></Drawer></div>}
 const emptyPatientProfile={name:'',phone:'',email:'',dob:'',notes:''};
 function profileFields(record){return {name:record?.name||'',phone:record?.phone||'',email:record?.email||'',dob:record?.dob||'',notes:record?.notes||''}}
 function PatientProfileFields({value,onChange}){
@@ -180,6 +318,7 @@ function PatientProfileFields({value,onChange}){
 }
 function usePatientMatches(api,eid,profile,excludeRegistrationId=null,excludePatientId=null,enabled=true){
  const [matches,setMatches]=useState([]),[loading,setLoading]=useState(false),[error,setError]=useState('');
+ const [attempt,setAttempt]=useState(0);
  useEffect(()=>{
   const phone=(profile.phone||'').replace(/\D/g,''),email=(profile.email||'').trim();
   if(!enabled||((!phone||phone.length<7)&&(!email||!email.includes('@')))){setMatches([]);setError('');setLoading(false);return}
@@ -188,13 +327,13 @@ function usePatientMatches(api,eid,profile,excludeRegistrationId=null,excludePat
    api(`/entities/${eid}/patient-duplicate-check?${qs}`).then(r=>{if(active)setMatches(r.matches||[])}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});
   },350);
   return()=>{active=false;clearTimeout(timer)};
- },[api,eid,profile.phone,profile.email,excludeRegistrationId,excludePatientId,enabled]);
- return {matches,setMatches,loading,error};
+ },[api,eid,profile.phone,profile.email,excludeRegistrationId,excludePatientId,enabled,attempt]);
+ return {matches,setMatches,loading,error,retry:()=>setAttempt(value=>value+1)};
 }
-function PatientDuplicateWarning({matches,loading,error,onUseExisting,onEditPending,acknowledged,onAcknowledge}){
+function PatientDuplicateWarning({matches,loading,error,retry,onUseExisting,onEditPending,acknowledged,onAcknowledge}){
  if(!matches.length&&!loading&&!error)return null;
  return <div className="patient-duplicate-alert" role="status"><strong><ShieldCheck size={17}/> Duplicate patient check</strong>
- {loading&&<small>Checking mobile and email within this entity…</small>}{error&&<small>{error}</small>}
+ {loading&&<small>Checking mobile and email within this entity…</small>}{error&&<small>{error} {retry&&<button type="button" className="outline" onClick={retry}>Retry Duplicate Check</button>}</small>}
  {!!matches.length&&<><p>A matching phone number or email already exists. Confirm identity before using or creating a patient record.</p><div className="rd-duplicate-matches">{matches.map(m=><div className="rd-duplicate-match" key={m.record_type+m.id}>
  <span><b>{m.name}</b><small>{m.record_type} · {m.uhid} · Matched {m.matched_on.join(' and ')}</small></span>
  {m.record_type==='Patient'&&onUseExisting&&<button type="button" className="outline" onClick={()=>onUseExisting(m.id)}>Use Existing</button>}
@@ -205,22 +344,33 @@ function PatientDuplicateWarning({matches,loading,error,onUseExisting,onEditPend
 }
 function PatientProfileEditor({record,eid,api,post,busy}){
  const [profile,setProfile]=useState(()=>profileFields(record)),[ack,setAck]=useState(false);
+ const savedBadgeMask=record.badge_mask??0;
+ const [badgeMask,setBadgeMask]=useState(savedBadgeMask);
  useEffect(()=>{setProfile(profileFields(record));setAck(false)},[record.id,eid,record.name,record.phone,record.email,record.dob,record.notes]);
+ useEffect(()=>setBadgeMask(savedBadgeMask),[record.id,eid,savedBadgeMask]);
  const contactChanged=(profile.phone||'').replace(/\D/g,'')!==(record.phone||'').replace(/\D/g,'')||(profile.email||'').trim().toLowerCase()!==(record.email||'').trim().toLowerCase();
- const {matches,loading,error}=usePatientMatches(api,eid,profile,null,record.id,contactChanged);
+ const {matches,loading,error,retry}=usePatientMatches(api,eid,profile,null,record.id,contactChanged);
  return <Card><Heading title="Patient Profile"/><p className="helper">Patient information is editable independently of clinical notes and financial records. Changes are audited.</p>
- <form className="form-grid" onSubmit={async e=>{e.preventDefault();if(loading||matches.length&&!ack)return;const r=await post(`/entities/${eid}/patients/${record.id}/profile`,{...profile,dob:profile.dob||null,duplicate_acknowledged:ack},'PUT');if(r)setAck(false)}}>
+ <form className="form-grid" onSubmit={async e=>{e.preventDefault();if(loading||matches.length&&!ack)return;const r=await post(`/entities/${eid}/patients/${record.id}/profile`,{...profile,dob:profile.dob||null,duplicate_acknowledged:ack,...(badgeMask!==savedBadgeMask?{badges:selectedPatientBadges(badgeMask)}:{})},'PUT');if(r)setAck(false)}}>
  <p className="helper"><b>Permanent UHID:</b> {record.uhid} (cannot be edited)</p><PatientProfileFields value={profile} onChange={v=>{setProfile(v);setAck(false)}}/>
- <PatientDuplicateWarning {...{matches,loading,error}} acknowledged={ack} onAcknowledge={setAck}/>
+ <PatientBadgePicker mask={badgeMask} onChange={setBadgeMask} disabled={busy}/>
+ <PatientDuplicateWarning {...{matches,loading,error,retry}} acknowledged={ack} onAcknowledge={setAck}/>
  <div className="rd-form-actions"><button type="submit" className="primary" disabled={busy||loading||matches.length>0&&!ack}><Save size={16}/> Save Profile</button></div></form></Card>;
 }
+function scheduledOpeningHours(cache,doctorId,date){
+ const day=new Date(date+'T12:00:00+05:30');
+ const weekday=(day.getUTCDay()+6)%7,monthDay=Number(date.slice(-2));
+ return [...(cache['doctor-slots']||[]).filter(slot=>slot.doctor_id===doctorId&&slot.weekday===weekday&&slot.active),
+   ...(cache['doctor-slots/monthly']||[]).filter(slot=>slot.doctor_id===doctorId&&slot.month_day===monthDay&&slot.active)]
+  .sort((a,b)=>a.start_minute-b.start_minute);
+}
+const appointmentToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+
 function RegistrationAppointmentFields({cache,booking,onChange}){
  const doctors=cache.doctors||[],rules=cache['doctor-booking-rules']||[];
  const selectedDoctor=Number(booking.doctor_id),date=booking.date,duration=Number(booking.duration)||30;
  const scheduleRules=rules.find(r=>r.doctor_id===selectedDoctor);
- const day=new Date(`${date}T12:00:00+05:30`);
- const weekday=(day.getUTCDay()+6)%7,monthDay=Number(date.slice(-2));
- const scheduled=[...(cache['doctor-slots']||[]).filter(slot=>slot.doctor_id===selectedDoctor&&slot.weekday===weekday&&slot.active),...(cache['doctor-slots/monthly']||[]).filter(slot=>slot.doctor_id===selectedDoctor&&slot.month_day===monthDay&&slot.active)];
+ const scheduled=scheduledOpeningHours(cache,selectedDoctor,date);
  const openings=scheduled.length?scheduled:(!scheduleRules?.enforce_slots?[{start_minute:9*60,end_minute:17*60}]:[]);
  const occupied=cache.appointments||[],blocks=cache['doctor-time-off']||[];
  const options=[];
@@ -233,7 +383,7 @@ function RegistrationAppointmentFields({cache,booking,onChange}){
  }}}
  options.sort((a,b)=>a.value.localeCompare(b.value));
  return <div className="rd-registration-booking-fields">
-  <div className="inline-2"><Field label="Doctor"><select required value={booking.doctor_id} onChange={e=>onChange({...booking,doctor_id:e.target.value,time:''})}><option value="">Choose doctor</option>{doctors.map(d=><option key={d.id} value={d.id}>{displayLabel(d.name)}</option>)}</select></Field><Field label="Appointment date"><input required type="date" min={nowlocal().slice(0,10)} value={booking.date} onChange={e=>onChange({...booking,date:e.target.value,time:''})}/></Field></div>
+  <div className="inline-2"><Field label="Doctor"><select required value={booking.doctor_id} onChange={e=>onChange({...booking,doctor_id:e.target.value,time:''})}><option value="">Choose doctor</option>{doctors.map(d=><option key={d.id} value={d.id}>{displayLabel(d.name)}</option>)}</select></Field><Field label="Appointment date"><input required type="date" min={appointmentToday()} value={booking.date} onChange={e=>onChange({...booking,date:e.target.value,time:''})}/></Field></div>
   <div className="inline-2"><Field label="Duration (minutes)"><input type="number" min="5" max="240" step="5" required value={booking.duration} onChange={e=>onChange({...booking,duration:e.target.value,time:''})}/></Field><Field label="Available time"><select required value={booking.time} onChange={e=>onChange({...booking,time:e.target.value})}><option value="">Select time</option>{options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></Field></div>
   <Field label="Reason for appointment"><input required maxLength={1000} value={booking.reason} onChange={e=>onChange({...booking,reason:e.target.value})} placeholder="e.g. Consultation, tooth pain, review"/></Field>
   {!doctors.length&&<p className="helper">Add an active doctor before booking an appointment.</p>}
@@ -241,39 +391,93 @@ function RegistrationAppointmentFields({cache,booking,onChange}){
   {selectedDoctor&&options.length>0&&<p className="helper">Available times are preliminary; booking also checks doctor schedules, leave and other clinic conflicts before saving.</p>}
  </div>;
 }
-function Patients({cache,eid,api,post,busy,search,openPatient}){
- const [createOpen,setCreateOpen]=useState(false),[editingReg,setEditingReg]=useState(null),[f,setF]=useState(emptyPatientProfile),[ack,setAck]=useState(false);
- const [existing,setExisting]=useState({}),[formError,setFormError]=useState('');
- const [bookDuringRegistration,setBookDuringRegistration]=useState(false),[booking,setBooking]=useState({doctor_id:'',date:nowlocal().slice(0,10),time:'',duration:30,reason:''});
- const [directoryQuery,setDirectoryQuery]=useState(''),[directoryPage,setDirectoryPage]=useState(0);
- const registrations=(cache.registrations||[]).filter(r=>!r.patient_id);
- const patients=(cache.patients||[]).filter(p=>[search,directoryQuery].every(query=>!query.trim()||[p.uhid,p.name,p.phone,p.email].some(v=>String(v||'').toLowerCase().includes(query.trim().toLowerCase()))));
+function Patients({cache,eid,entity,username,api,post,busy,search,setSearch,openPatient,onHome}){
+ const [directoryPage,setDirectoryPage]=useState(0),[searchResult,setSearchResult]=useState(null);
+ const [searchAttempt,setSearchAttempt]=useState(0);
+ const query=search.trim();
+ const cachedPatients=cache.patients;
+ const activeResult=searchResult?.eid===eid&&searchResult.query===query?searchResult:null;
+ useEffect(()=>{
+  let active=true;
+  const timer=setTimeout(()=>{
+   api('/entities/'+eid+'/patient-directory-search?'+new URLSearchParams({q:query}))
+    .then(data=>{if(active)setSearchResult({eid,query,data})})
+    .catch(error=>{if(active)setSearchResult({eid,query,error:error.message})});
+  },query?250:0);
+  return()=>{active=false;clearTimeout(timer)};
+ },[api,eid,query,searchAttempt,cachedPatients]);
+ const patients=activeResult?.data?.patients||[];
  const pageSize=10,pageCount=Math.max(1,Math.ceil(patients.length/pageSize));
  const currentPage=Math.min(directoryPage,pageCount-1);
  const visiblePatients=patients.slice(currentPage*pageSize,(currentPage+1)*pageSize);
- useEffect(()=>setDirectoryPage(0),[directoryQuery,search,eid]);
- const contactChanged=!editingReg||(f.phone||'').replace(/\D/g,'')!==(editingReg.phone||'').replace(/\D/g,'')||(f.email||'').trim().toLowerCase()!==(editingReg.email||'').trim().toLowerCase();
- const {matches,loading,error}=usePatientMatches(api,eid,f,editingReg?.id,null,contactChanged);
- const openRegistration=registration=>{setEditingReg(registration);setF(profileFields(registration));setAck(false);setFormError('');setCreateOpen(true)};
- const startNew=()=>{setEditingReg(null);setF(emptyPatientProfile);setAck(false);setFormError('');setBookDuringRegistration(false);setBooking({doctor_id:'',date:nowlocal().slice(0,10),time:'',duration:30,reason:''});setCreateOpen(true)};
- const performCheckin=async r=>{
-  // Duplicate identity is verified when a temporary registration is created or its contact details change.
-  // Choosing an existing UHID is still a deliberate action and never creates another permanent identifier.
-  const target=Number(existing[r.id])||null;
-  setFormError('');
-  if(!await confirmAction(target?'Link this temporary registration to the selected existing UHID?':'Allocate a permanent UHID for this registered patient?'))return;
-  const result=await post(`/entities/${eid}/check-in`,{registration_id:r.id,existing_patient_id:target});
-  if(result?.patient?.id)openPatient(result.patient.id);
- };
+ useEffect(()=>setDirectoryPage(0),[query,eid]);
  return <>
- <div className="patient-action-bar"><NewAction onClick={startNew}>New Patient</NewAction></div>
- <Drawer open={createOpen} title={editingReg?'Review & Edit Temporary Patient Profile':'New Patient · Temporary Registration'} onClose={()=>setCreateOpen(false)}><Card>
- <Heading title={editingReg?`Edit ${editingReg.temp_id}`:'Patient registration profile'}/><p className="helper">Verify the patient's name, contact details and date of birth before generating a permanent UHID.</p>
+  <div className="rd-list-page-head">
+   <div><div className="eyebrow bread"><button type="button" onClick={onHome}>{entity?.name}</button></div><h1>Patient Search</h1></div>
+   <PatientRegistrationEntry {...{cache,eid,username,api,post,busy,openPatient}}/>
+  </div>
+  <section className="rd-patient-directory" aria-label="Patient Search">
+   <div className="rd-patient-searchbar"><label className="rd-patient-search" htmlFor="patient-directory-search"><Search size={18}/><input id="patient-directory-search" type="search" autoComplete="off" aria-label="Search by UHID, Temporary ID, name, mobile or email" placeholder="Search by name, UHID, Temp ID, mobile or email" value={search} onChange={event=>setSearch(event.target.value)}/></label>{search&&<button type="button" className="outline rd-patient-search-reset" onClick={()=>setSearch('')}>Clear</button>}</div>
+   {activeResult?.error?<Card><p role="alert">Patient search failed. {activeResult.error}</p><button type="button" className="outline" onClick={()=>{setSearchResult(null);setSearchAttempt(attempt=>attempt+1)}}>Retry Search</button></Card>:
+   <Card className="rd-directory-list">{visiblePatients.map(patient=>{
+    const age=appointmentAge(patient.dob),initials=patient.name.trim().split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase();
+    const meta=[patient.dob&&new Date(patient.dob+'T12:00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}),patient.phone,patient.email,patient.area].filter(Boolean);
+    return <button type="button" key={patient.id} className="rd-directory-patient" onClick={()=>openPatient(patient.id)} aria-label={'Open patient dashboard for '+patient.name}>
+     <span className="rd-directory-avatar" aria-hidden="true">{initials}</span>
+     <span className="rd-directory-details"><span className="rd-directory-name"><strong className="patient-name-with-badges">{displayLabel(patient.name)}<PatientBadges mask={patient.badge_mask}/></strong><span>{[patient.gender,age!==null&&age+' yrs'].filter(Boolean).join(' · ')}</span></span>
+      {meta.length>0&&<span className="rd-directory-meta">{meta.map((item,index)=><span key={index}>{item}</span>)}</span>}
+     </span>
+     <span className="rd-directory-id">{patient.uhid}</span><ChevronRight size={15} className="rd-directory-arrow" aria-hidden="true"/>
+    </button>;
+   })}
+   {!patients.length&&<Empty text={!activeResult?'Loading patients…':query?'No matching patients.':'No patients registered yet.'}/>}
+   {patients.length>0&&<div className="rd-pagination rd-directory-footer"><span>Showing {currentPage*pageSize+1}–{Math.min((currentPage+1)*pageSize,patients.length)} of {patients.length}{patients.length===100?' results':' patients'}</span>{pageCount>1&&<>
+    <button type="button" className="outline" disabled={currentPage===0} onClick={()=>setDirectoryPage(currentPage-1)}>‹ Previous</button>
+    <button type="button" className="outline" disabled={currentPage+1>=pageCount} onClick={()=>setDirectoryPage(currentPage+1)}>Next ›</button>
+   </>}</div>}
+   </Card>}
+  </section>
+ </>;
+}
+function PatientRegistrationEntry({cache,eid,username,api,post,busy,openPatient,registrationId,onClose}){
+ const [createOpen,setCreateOpen]=useState(!!registrationId),[editingReg,setEditingReg]=useState(registrationId?{id:registrationId}:null),[f,setF]=useState(emptyPatientProfile),[ack,setAck]=useState(false);
+ const [intakeRecord,setIntakeRecord]=useState(null),[intakeLoadError,setIntakeLoadError]=useState('');
+ const [intakeLoadAttempt,setIntakeLoadAttempt]=useState(0);
+ const [formError,setFormError]=useState('');
+ const [bookDuringRegistration,setBookDuringRegistration]=useState(false),[booking,setBooking]=useState({doctor_id:'',date:appointmentToday(),time:'',duration:30,reason:''});
+ const contactChanged=!editingReg||(f.phone||'').replace(/\D/g,'')!==(editingReg.phone||'').replace(/\D/g,'')||(f.email||'').trim().toLowerCase()!==(editingReg.email||'').trim().toLowerCase();
+ const {matches,loading,error,retry}=usePatientMatches(api,eid,f,editingReg?.id,null,contactChanged);
+ const editingId=editingReg?.id;
+ useEffect(()=>{
+  if(!createOpen||!editingId)return;
+  let active=true;
+  api('/entities/'+eid+'/registrations/'+editingId).then(record=>{
+   if(!active)return;
+   setEditingReg(record);
+   setF({...profileFields(record),...(record.intake?{intake:restoreRegistrationIntake(record.intake)}:{})});
+   setIntakeRecord(record);
+  }).catch(error=>{if(active)setIntakeLoadError(error.message)});
+  return()=>{active=false};
+ },[api,eid,editingId,createOpen,intakeLoadAttempt]);
+ const openRegistration=registration=>{
+  setEditingReg(registration);setF(profileFields(registration));setAck(false);setFormError('');
+  setIntakeRecord(null);setIntakeLoadError('');setIntakeLoadAttempt(attempt=>attempt+1);setCreateOpen(true);
+ };
+ const [intakeRevision,setIntakeRevision]=useState(0);
+ const startNew=()=>{setIntakeRevision(value=>value+1);setEditingReg(null);setF(emptyPatientProfile);setAck(false);setFormError('');setBookDuringRegistration(false);setBooking({doctor_id:'',date:appointmentToday(),time:'',duration:30,reason:''});setCreateOpen(true)};
+ const closeRegistration=()=>{setCreateOpen(false);onClose?.()};
+ const editMatchingRegistration=id=>openRegistration({id});
+ return <>
+ {!registrationId&&<div className="patient-action-bar"><NewAction onClick={startNew}>New Patient</NewAction></div>}
+ <Drawer repeatEntry={!editingReg} open={createOpen} className={!editingReg||intakeRecord?.intake?'rd-intake-drawer':''} title={editingReg?'Review & Edit Temporary Patient Profile':'New Patient · Temporary Registration'} onClose={closeRegistration}><Card>
+ <Heading title={editingReg?(editingReg.temp_id?'Edit '+editingReg.temp_id:'Saved registration'):'New patient registration'}/><p className="helper">{editingReg?'Verify the patient details before check-in.':'Fields marked * are required. RDICM assigns the permanent UHID at check-in.'}</p>
  {formError&&<div className="alert danger" role="alert">{formError}</div>}
+ {editingReg&&!intakeRecord?(intakeLoadError?<><p className="alert danger" role="alert">{intakeLoadError}</p><button type="button" className="outline" onClick={()=>{setIntakeLoadError('');setIntakeLoadAttempt(attempt=>attempt+1)}}>Retry Loading Registration</button></>:<p role="status">Loading saved registration…</p>):
  <form className="form-grid" onSubmit={async e=>{
-  e.preventDefault();setFormError('');if(loading||matches.length&&!ack){setFormError('Choose an existing patient or confirm this is a different patient.');return}
+  e.preventDefault();setFormError('');if(loading||error||matches.length&&!ack){setFormError('Choose an existing patient or confirm this is a different patient.');return}
   const path=editingReg?`/entities/${eid}/registrations/${editingReg.id}`:`/entities/${eid}/registrations`;
-  const payload={...f,dob:f.dob||null,duplicate_acknowledged:ack};
+  const payload=editingReg&&!intakeRecord?.intake?{...f,dob:f.dob||null,duplicate_acknowledged:ack}:registrationPayload(f,ack);
+  if(editingReg&&intakeRecord?.intake)payload.intake_version=intakeRecord.intake_version;
   let r;
   if(bookDuringRegistration&&!editingReg){
    if(!booking.doctor_id||!booking.date||!booking.time||!booking.reason.trim()||Number(booking.duration)<5||Number(booking.duration)>240){setFormError('Select a doctor, available time, valid duration and appointment reason.');return}
@@ -281,28 +485,20 @@ function Patients({cache,eid,api,post,busy,search,openPatient}){
    if(!Number.isFinite(start.getTime())){setFormError('Please select a valid appointment date and time.');return}
    const end=new Date(start.getTime()+Number(booking.duration)*60000);
    r=await post(`/entities/${eid}/registrations/book-appointment`,{registration:payload,appointment:{doctor_id:Number(booking.doctor_id),start_time:start.toISOString(),end_time:end.toISOString(),reason:booking.reason.trim()}});
-   if(!r)setFormError('The registration and appointment were not saved. Check the availability or duplicate alert and try again.');
-  }else r=await post(path,payload,editingReg?'PUT':'POST');
-  if(r){setCreateOpen(false);setF(emptyPatientProfile);setEditingReg(null);setAck(false);setBookDuringRegistration(false)}
+  }else{
+   r=await post(path,payload,editingReg?'PUT':'POST',editingReg?setFormError:undefined);
+  }
+  if(r){if(editingReg){closeRegistration();setEditingReg(null)}else startNew()}
  }}>
- <PatientProfileFields value={f} onChange={v=>{setF(v);setAck(false)}}/>
- <PatientDuplicateWarning {...{matches,loading,error}} acknowledged={ack} onAcknowledge={setAck} onUseExisting={id=>{setCreateOpen(false);openPatient(id)}} onEditPending={id=>{const r=registrations.find(x=>x.id===id);if(r)openRegistration(r)}}/>
+ {editingReg&&!intakeRecord?.intake?<><PatientProfileFields value={f} onChange={v=>{setF(v);setAck(false)}}/>
+ <PatientDuplicateWarning {...{matches,loading,error,retry}} acknowledged={ack} onAcknowledge={setAck} onUseExisting={id=>{closeRegistration();openPatient(id)}} onEditPending={editMatchingRegistration}/>
+ <div className="rd-form-actions"><button className="primary" type="submit" disabled={busy||loading||!!error||matches.length>0&&!ack}><Save size={16}/>Save &amp; Confirm Profile</button></div></>:
+ <RegistrationIntakeFields key={editingReg?editingReg.id:intakeRevision} value={f} doctors={cache.doctors||[]} username={editingReg?intakeRecord?.recorded_by_username:username} consentReadOnly={!!editingReg} onChange={v=>{setF(v);setAck(false)}}>
+ <PatientDuplicateWarning {...{matches,loading,error,retry}} acknowledged={ack} onAcknowledge={setAck} onUseExisting={id=>{closeRegistration();openPatient(id)}} onEditPending={editMatchingRegistration}/>
  {!editingReg&&<section className="rd-registration-booking"><label className="rd-register-book-checkbox"><input type="checkbox" checked={bookDuringRegistration} onChange={e=>setBookDuringRegistration(e.target.checked)}/><span>Book Appointment Along With Registration</span></label>{bookDuringRegistration&&<RegistrationAppointmentFields cache={cache} booking={booking} onChange={setBooking}/>}</section>}
- <div className="rd-form-actions"><button className="primary" type="submit" disabled={busy||loading||matches.length>0&&!ack||(bookDuringRegistration&&!editingReg&&(!booking.doctor_id||!booking.time||!booking.reason.trim()))}><Save size={16}/>{editingReg?'Save & Confirm Profile':bookDuringRegistration?'Register & Book Appointment':'Register Temporary Patient'}</button></div>
- </form></Card></Drawer>
- <section className="rd-patient-directory" aria-label="Permanent patients">
- <div className="rd-patient-searchbar"><label className="rd-patient-search" htmlFor="patient-directory-search"><Search size={18}/><input id="patient-directory-search" type="search" autoComplete="off" placeholder="Search UHID, name, mobile or email…" value={directoryQuery} onChange={e=>setDirectoryQuery(e.target.value)}/></label>{directoryQuery&&<button type="button" className="outline rd-patient-search-reset" onClick={()=>setDirectoryQuery('')}>Clear</button>}</div>
- <Card><div className="rd-patient-directory-head"><Heading title="Permanent Patients"/><span className="rd-patient-count" aria-label={`${patients.length} matching patients`}>{patients.length}</span></div>
- <div className="table-wrap"><table><thead><tr><th>UHID</th><th>Patient Name</th><th>Mobile</th><th>Email</th><th>Registration Date</th></tr></thead><tbody>{visiblePatients.map(p=><tr key={p.id} className="clickable-patient-row" tabIndex={0} role="link" aria-label={'Open patient dashboard for '+p.name} onClick={()=>openPatient(p.id)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openPatient(p.id)}}}><td>{p.uhid}</td><td><strong>{displayLabel(p.name)}</strong></td><td>{p.phone||'—'}</td><td>{p.email||'—'}</td><td>{p.created_at?.slice(0,10)||'—'}</td></tr>)}</tbody></table>{!patients.length&&<Empty text={directoryQuery||search?'No patients match your search.':'No permanent patients registered yet.'}/>}</div>
- {patients.length>pageSize&&<div className="rd-pagination"><span>Showing {currentPage*pageSize+1}–{Math.min((currentPage+1)*pageSize,patients.length)} of {patients.length}</span><button type="button" className="outline" disabled={currentPage===0} onClick={()=>setDirectoryPage(x=>Math.max(0,x-1))}>‹ Previous</button><span>{currentPage+1} of {pageCount}</span><button type="button" className="outline" disabled={currentPage+1>=pageCount} onClick={()=>setDirectoryPage(x=>Math.min(pageCount-1,x+1))}>Next ›</button></div>}
- </Card></section>
- <details className="rd-temporary-patients"><summary><span><Users size={18}/> <strong>Temporary Patients</strong> <span className="rd-patient-count">{registrations.length}</span></span><ChevronRight size={18} className="rd-temp-chevron"/></summary><div className="rd-temp-content"><p className="helper">Select a temporary patient to review the profile and allocate or reuse a UHID.</p>
- {!!formError&&!createOpen&&<p className="alert danger" role="alert">{formError}</p>}
- <div className="rd-temp-list">{registrations.map(r=><div className="rd-pending-registration" key={r.id}>
- <div className="registration"><button type="button" className="rd-patient-open" onClick={()=>openRegistration(r)} aria-label={`Review temporary patient ${r.name}`}><b>{displayLabel(r.name)}</b><small>{r.temp_id} · {r.phone||'No phone'} {r.email&&` · ${r.email}`}</small></button>
- <div className="check-controls"><select aria-label={`Existing patient for ${r.name}`} value={existing[r.id]||''} onChange={e=>setExisting(v=>({...v,[r.id]:e.target.value}))}><option value="">New UHID</option>{(cache.patients||[]).map(p=><option key={p.id} value={p.id}>{p.uhid} – {displayLabel(p.name)}</option>)}</select>
- <button type="button" className="outline" disabled={busy} onClick={()=>performCheckin(r)}>Check In</button></div></div>
- </div>)}{!registrations.length&&<Empty text="No registrations awaiting check-in."/>}</div></div></details>
+ <div className="rd-form-actions"><button className="primary" type="submit" disabled={busy||loading||!!error||matches.length>0&&!ack||(bookDuringRegistration&&!editingReg&&(!booking.doctor_id||!booking.time||!booking.reason.trim()))}><Save size={16}/>{editingReg?'Save & Confirm Profile':bookDuringRegistration?'Register & Book Appointment':'Register Temporary Patient'}</button></div>
+ </RegistrationIntakeFields>}
+ </form>}</Card></Drawer>
  </>;
 }
 function DoctorMultiPicker({doctors,selected,onToggle}){
@@ -313,19 +509,20 @@ function DoctorMultiPicker({doctors,selected,onToggle}){
 }
 const bookingMinutes=t=>/^\d{2}:\d{2}$/.test(t||'')?Number(t.slice(0,2))*60+Number(t.slice(3,5)):NaN;
 const bookingEnd=(time,duration)=>{const n=bookingMinutes(time)+Number(duration);return duration!==''&&Number.isInteger(n)&&n>=0&&n<1440?String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'):''};
-function Appointments({cache,eid,api,post,busy,openPatient,feature}){
+function Appointments({cache,eid,entity,username,api,post,busy,openPatient,onHome,feature}){
  const doctors=cache.doctors||[],resources=cache.resources||[];
- const [appointmentOpen,setAppointmentOpen]=useState(false),[doctorOpen,setDoctorOpen]=useState(false);
- const [name,setName]=useState(''),[view,setView]=useState('Day');
+ const [appointmentOpen,setAppointmentOpen]=useState(false),[reviewRegistrationId,setReviewRegistrationId]=useState(null);
+ const appointmentViews=['List','Day','Week','Month'];
+ const [view,setView]=useState(appointmentViews[0]);
  const [patientSearch,setPatientSearch]=useState(''),[patientMatches,setPatientMatches]=useState([]),[chosenPatient,setChosenPatient]=useState(null),[patientSearchOpen,setPatientSearchOpen]=useState(false);
  const [chosenDoctors,setChosenDoctors]=useState([]),[bookingRows,setBookingRows]=useState({}),[formError,setFormError]=useState('');
  const [newPatientOpen,setNewPatientOpen]=useState(false),[newProfile,setNewProfile]=useState(emptyPatientProfile),[newAck,setNewAck]=useState(false),[newError,setNewError]=useState('');
  const duplicate=usePatientMatches(api,eid,newProfile,null,null,appointmentOpen&&newPatientOpen);
  const selectBookingPatient=p=>{setChosenPatient(p);setPatientSearch(p.name+' · '+p.identifier);setPatientSearchOpen(false);setNewPatientOpen(false);setNewError('')};
  const useDuplicate=(id,type)=>{const m=duplicate.matches.find(x=>x.id===id&&x.record_type===(type==='patient'?'Patient':'Temporary Registration'));if(m)selectBookingPatient({id:m.id,type,name:m.name,identifier:m.uhid})};
- const registerBookingPatient=async e=>{e.preventDefault();setNewError('');if(duplicate.loading||duplicate.error||duplicate.matches.length&&!newAck)return;const result=await post(`/entities/${eid}/registrations`,{...newProfile,dob:newProfile.dob||null,duplicate_acknowledged:newAck});if(result?.id&&result.temp_id){selectBookingPatient({id:result.id,type:'registration',name:newProfile.name.trim(),identifier:result.temp_id});setNewProfile(emptyPatientProfile);setNewAck(false)}else setNewError('Registration was not saved. Check the error and try again.')};
+ const registerBookingPatient=async e=>{e.preventDefault();setNewError('');if(duplicate.loading||duplicate.error||duplicate.matches.length&&!newAck)return;const result=await post(`/entities/${eid}/registrations`,registrationPayload(newProfile,newAck));if(result?.id&&result.temp_id){selectBookingPatient({id:result.id,type:'registration',name:newProfile.name.trim(),identifier:result.temp_id});setNewProfile(emptyPatientProfile);setNewAck(false)}else setNewError('Registration was not saved. Check the error and try again.')};
  useEffect(()=>{if(!appointmentOpen||patientSearch.trim().length<2){setPatientMatches([]);return}let alive=true;const handle=setTimeout(()=>{api(`/entities/${eid}/appointment-patient-search?q=${encodeURIComponent(patientSearch.trim())}`).then(v=>{if(alive)setPatientMatches(v)}).catch(e=>{if(alive)setFormError(e.message)})},200);return()=>{alive=false;clearTimeout(handle)}},[appointmentOpen,patientSearch,api,eid]);
- const toggleDoctor=id=>{setChosenDoctors(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]);setBookingRows(rows=>({...rows,[id]:rows[id]||{date:nowlocal().slice(0,10),time:'09:00',duration:30,reason:'',resource_id:''}}))};
+ const toggleDoctor=id=>{setChosenDoctors(ids=>ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]);setBookingRows(rows=>({...rows,[id]:rows[id]||{date:appointmentToday(),time:'09:00',duration:30,reason:'',resource_id:''}}))};
  const updateRow=(id,field,value)=>setBookingRows(old=>({...old,[id]:{...old[id],[field]:value}}));
  const updateEnd=(id,value)=>setBookingRows(old=>({...old,[id]:{...old[id],duration:value?bookingMinutes(value)-bookingMinutes(old[id].time):''}}));
  const reset=()=>{setPatientSearch('');setPatientMatches([]);setChosenPatient(null);setChosenDoctors([]);setBookingRows({});setFormError('');setPatientSearchOpen(false);setNewPatientOpen(false);setNewProfile(emptyPatientProfile);setNewAck(false);setNewError('')};
@@ -333,42 +530,185 @@ function Appointments({cache,eid,api,post,busy,openPatient,feature}){
   const booked=[];for(const id of chosenDoctors){const row=bookingRows[id];if(!row||!row.date||!row.time||!row.reason.trim()||!(Number.isInteger(Number(row.duration))&&Number(row.duration)>=5&&Number(row.duration)<=240&&bookingEnd(row.time,row.duration))){setFormError('Set date, time, duration and reason for every selected doctor.');return}
    const start=new Date(`${row.date}T${row.time}:00+05:30`),end=new Date(start.getTime()+Number(row.duration)*60000);if(!Number.isFinite(start.getTime())){setFormError('Invalid appointment time.');return}
    booked.push({doctor_id:Number(id),start_time:start.toISOString(),end_time:end.toISOString(),reason:row.reason.trim(),resource_id:Number(row.resource_id)||null})}
-  const result=await post(`/entities/${eid}/appointments/batch`,{patient_id:chosenPatient.type==='patient'?Number(chosenPatient.id):null,registration_id:chosenPatient.type==='registration'?Number(chosenPatient.id):null,appointments:booked});if(result){setAppointmentOpen(false);reset()}};
- const list=(cache.appointments||[]).filter(a=>!name||a.patient_name.toLowerCase().includes(name.toLowerCase())||a.doctor_name.toLowerCase().includes(name.toLowerCase()));
- return <><div className="patient-action-bar"><NewAction onClick={()=>{reset();setAppointmentOpen(true)}}>New Appointment</NewAction></div>
- <Drawer open={appointmentOpen} title="New Appointment" onClose={()=>{setAppointmentOpen(false);setNewPatientOpen(false)}}><Card>{newPatientOpen&&<form className="form-grid rd-doctor-booking-card" onSubmit={registerBookingPatient}><Heading title="New Patient Registration"/><PatientProfileFields value={newProfile} onChange={v=>{setNewProfile(v);setNewAck(false)}}/><PatientDuplicateWarning {...duplicate} acknowledged={newAck} onAcknowledge={setNewAck} onUseExisting={id=>useDuplicate(id,'patient')} onEditPending={id=>useDuplicate(id,'registration')}/>{newError&&<p role="alert" className="alert danger">{newError}</p>}<div className="inline-2"><button type="button" className="outline" onClick={()=>setNewPatientOpen(false)}>Cancel</button><button type="submit" className="primary" disabled={busy||duplicate.loading||!!duplicate.error||duplicate.matches.length>0&&!newAck}>Register &amp; Select</button></div></form>}<form style={newPatientOpen?{display:"none"}:undefined} onSubmit={submit} className="form-grid rd-book-multiple"><div className="rd-patient-picker"><div style={{display:"flex",justifyContent:"flex-end",marginBottom:6}}><button type="button" className="outline" onClick={()=>{setNewProfile(emptyPatientProfile);setNewAck(false);setNewError("");setNewPatientOpen(true)}}><UserRoundPlus size={16}/> New Patient</button></div><Field label="Search Patient (UHID, Name or Phone)"><input type="search" autoComplete="off" placeholder="Type at least 2 characters…" value={patientSearch} onChange={e=>{setPatientSearch(e.target.value);setChosenPatient(null);setPatientSearchOpen(true)}} onFocus={()=>setPatientSearchOpen(true)}/></Field>{patientSearchOpen&&patientSearch.trim().length>=2&&<div className="rd-patient-matches">{patientMatches.map(p=><button type="button" key={p.type+':'+p.id} onClick={()=>{setChosenPatient(p);setPatientSearch(`${p.name} · ${p.identifier}`);setPatientSearchOpen(false)}}><strong>{displayLabel(p.name)}</strong><small>{p.identifier} · {p.phone||'No phone'} · {p.type==='registration'?'Temporary':'Permanent'}</small></button>)}{!patientMatches.length&&<p className="helper">No matching patients.</p>}</div>}{chosenPatient&&<small className="rd-book-selected">✓ {chosenPatient.name} · {chosenPatient.identifier}</small>}</div>
+  const result=await post(`/entities/${eid}/appointments/batch`,{patient_id:chosenPatient.type==='patient'?Number(chosenPatient.id):null,registration_id:chosenPatient.type==='registration'?Number(chosenPatient.id):null,appointments:booked});if(result)reset()};
+ const list=cache.appointments||[];
+ return <><div className="rd-list-page-head">
+  <div><div className="eyebrow bread"><button type="button" onClick={onHome}>{entity?.name}</button></div><h1>Appointments</h1></div>
+  <NewAction onClick={()=>{reset();setAppointmentOpen(true)}}>New Appointment</NewAction>
+ </div>
+ <Drawer repeatEntry open={appointmentOpen} feedbackKey={JSON.stringify([chosenPatient?.id,chosenPatient?.type,chosenDoctors,bookingRows,newPatientOpen])} className={newPatientOpen?'rd-intake-drawer':''} title="New Appointment" onClose={()=>{setAppointmentOpen(false);setNewPatientOpen(false)}}><Card>{newPatientOpen&&<form className="form-grid rd-doctor-booking-card" onSubmit={registerBookingPatient}><Heading title="New Patient Registration"/><RegistrationIntakeFields value={newProfile} doctors={doctors} username={username} onChange={v=>{setNewProfile(v);setNewAck(false)}}><PatientDuplicateWarning {...duplicate} acknowledged={newAck} onAcknowledge={setNewAck} onUseExisting={id=>useDuplicate(id,'patient')} onEditPending={id=>useDuplicate(id,'registration')}/>{newError&&<p role="alert" className="alert danger">{newError}</p>}<div className="inline-2"><button type="button" className="outline" onClick={()=>setNewPatientOpen(false)}>Cancel</button><button type="submit" className="primary" disabled={busy||duplicate.loading||!!duplicate.error||duplicate.matches.length>0&&!newAck}>Register &amp; Select</button></div></RegistrationIntakeFields></form>}<form style={newPatientOpen?{display:"none"}:undefined} onSubmit={submit} className="form-grid rd-book-multiple"><div className="rd-patient-picker"><div style={{display:"flex",justifyContent:"flex-end",marginBottom:6}}><button type="button" className="outline" onClick={()=>{setNewProfile(emptyPatientProfile);setNewAck(false);setNewError("");setNewPatientOpen(true)}}><UserRoundPlus size={16}/> New Patient</button></div><Field label="Search Patient (UHID, Name or Phone)"><input type="search" autoComplete="off" placeholder="Type at least 2 characters…" value={patientSearch} onChange={e=>{setPatientSearch(e.target.value);setChosenPatient(null);setPatientSearchOpen(true)}} onFocus={()=>setPatientSearchOpen(true)}/></Field>{patientSearchOpen&&patientSearch.trim().length>=2&&<div className="rd-patient-matches">{patientMatches.map(p=><button type="button" key={p.type+':'+p.id} onClick={()=>{setChosenPatient(p);setPatientSearch(`${p.name} · ${p.identifier}`);setPatientSearchOpen(false)}}><strong>{displayLabel(p.name)}</strong><small>{p.identifier} · {p.phone||'No phone'} · {p.type==='registration'?'Temporary':'Permanent'}</small></button>)}{!patientMatches.length&&<p className="helper">No matching patients.</p>}</div>}{chosenPatient&&<small className="rd-book-selected">✓ {chosenPatient.name} · {chosenPatient.identifier}</small>}</div>
  <DoctorMultiPicker doctors={doctors} selected={chosenDoctors} onToggle={toggleDoctor}/>
- {chosenDoctors.map((id,index)=>{const doctor=doctors.find(d=>d.id===id),row=bookingRows[id];if(!row)return null;return <section className="rd-doctor-booking-card" key={id}><div className="rd-doctor-booking-head"><strong>{index+1}. {displayLabel(doctor?.name||'Doctor')}</strong><button type="button" className="outline" onClick={()=>toggleDoctor(id)} aria-label={'Remove '+doctor?.name}>Remove</button></div><Field label="Appointment Date"><input required type="date" value={row.date} onChange={e=>updateRow(id,'date',e.target.value)}/></Field><div className="inline-2"><Field label="Start Time"><input required type="time" value={row.time} onChange={e=>updateRow(id,'time',e.target.value)}/></Field><Field label="End Time"><input required type="time" value={bookingEnd(row.time,row.duration)} onChange={e=>updateEnd(id,e.target.value)}/></Field></div><div className="inline-2"><Field label="Duration (minutes)"><input required type="number" min="5" max="240" step="1" value={row.duration} onChange={e=>updateRow(id,'duration',e.target.value)}/></Field>{feature?.chair_ot_enabled&&<Field label="Chair / OT"><select value={row.resource_id} onChange={e=>updateRow(id,'resource_id',e.target.value)}><option value="">No resource</option>{resources.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></Field>}</div><div style={{display:'flex',gap:6,flexWrap:'wrap'}}>{[15,30,45,60,90].map(n=><button key={n} type="button" className={Number(row.duration)===n?'primary':'outline'} style={{flex:1,padding:'5px 8px',minWidth:0}} aria-pressed={Number(row.duration)===n} onClick={()=>updateRow(id,'duration',n)}>{n}m</button>)}</div>{(!bookingEnd(row.time,row.duration)||Number(row.duration)<5||Number(row.duration)>240)&&<small className="alert danger" role="alert">Choose an end time after the start on the same day, with a duration of 5–240 minutes.</small>}<Field label="Reason for Appointment"><input required value={row.reason} onChange={e=>updateRow(id,'reason',e.target.value)} placeholder="Consultation, review, treatment…"/></Field></section>})}
- {formError&&<p className="alert danger" role="alert">{formError}</p>}<p className="helper">Each doctor receives a separate appointment. All bookings are saved together only when every appointment passes availability checks.</p><button className="primary" disabled={busy||!chosenPatient||!chosenDoctors.length}><CalendarClock size={17}/> Book {chosenDoctors.length||''} Appointment{chosenDoctors.length===1?'':'s'}</button>{!doctors.length&&<p className="helper">Add a doctor first.</p>}</form></Card></Drawer><Drawer open={doctorOpen} title="Add Doctor" onClose={()=>setDoctorOpen(false)}><Card><form className="form-grid" onSubmit={async e=>{e.preventDefault();if(await post(`/entities/${eid}/doctors`,{name})){setName('');setDoctorOpen(false)}}}><Field label="Doctor's name"><input placeholder="Dr. ..." value={name} onChange={e=>setName(e.target.value)}/></Field><button className="outline" disabled={busy}>Add doctor (admin only)</button></form><div className="scroll-list">{doctors.map(d=><div className="entity-row" key={d.id}><span className="entity-emblem"><Stethoscope size={20}/></span><b>{d.name}</b><span className="pill green">Active</span></div>)}</div></Card></Drawer><Card><Heading title="Appointment schedule" action={<div className="tabs">{['Day','Week','Month','List'].map(v=><button key={v} className={view===v?'active':''} onClick={()=>setView(v)}>{v}</button>)}</div>}/><AppointmentCalendar view={view} appointments={list} doctors={doctors} eid={eid} post={post} busy={busy} openPatient={openPatient} showResources={!!feature?.chair_ot_enabled} timeoff={cache['doctor-time-off']||[]}/></Card></>}
-function Clinical({cache,eid,post,busy,patientId}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),doctor_id:'',complaint:'',diagnosis:'',notes:''});const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Visit</NewAction></div><Drawer open={createOpen} title="New Visit" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create clinical visit"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveAndClose(`/entities/${eid}/visits`,{...f,patient_id:Number(f.patient_id),doctor_id:Number(f.doctor_id)||null})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Doctor"><select value={f.doctor_id} onChange={e=>setF({...f,doctor_id:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Chief complaint"><textarea required value={f.complaint} onChange={e=>setF({...f,complaint:e.target.value})}/></Field><Field label="Diagnosis"><textarea value={f.diagnosis} onChange={e=>setF({...f,diagnosis:e.target.value})}/></Field><Field label="Clinical notes"><textarea rows="3" value={f.notes} onChange={e=>setF({...f,notes:e.target.value})}/></Field><button className="primary" disabled={busy}>Create visit</button></form></Card></Drawer><Card><Heading title="Recent visits"/>{(cache.visits||[]).map(v=><div key={v.id} className="entity-row"><span className="entity-emblem"><HeartPulse size={20}/></span><div><b>{v.patient_name}</b><small>{v.visit_no} · {v.complaint}</small><small>{v.diagnosis}</small></div></div>)}{!(cache.visits||[]).length&&<Empty/>}</Card></>}
-function Treatments({cache,eid,post,busy}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({visit_id:'',description:'',tooth:'',planned_by:'',performed_by:'',status:'planned',amount:'0'});const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Treatment Plan</NewAction></div><Drawer open={createOpen} title="New Treatment Plan" onClose={()=>setCreateOpen(false)}><Card><Heading title="Add treatment plan item"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveAndClose(`/entities/${eid}/treatments`,{...f,visit_id:Number(f.visit_id),planned_by:Number(f.planned_by)||null,performed_by:Number(f.performed_by)||null})}}><Field label="Visit"><select required value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">Choose visit</option>{(cache.visits||[]).map(v=><option key={v.id} value={v.id}>{v.visit_no} · {v.patient_name}</option>)}</select></Field><Field label="Procedure"><input required value={f.description} onChange={e=>setF({...f,description:e.target.value})} placeholder="Example: RCT"/></Field><div className="inline-2"><Field label="Tooth (FDI)"><input value={f.tooth} onChange={e=>setF({...f,tooth:e.target.value})} placeholder="16"/></Field><Field label="Estimated amount (₹)"><input type="number" min="0" step=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field></div><Field label="Planned by"><select value={f.planned_by} onChange={e=>setF({...f,planned_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Performed by"><select value={f.performed_by} onChange={e=>setF({...f,performed_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Status"><select value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="completed">Completed</option></select></Field><button className="primary" disabled={busy}>Save procedure</button></form></Card></Drawer><Card><Heading title="Treatment records"/>{(cache.treatments||[]).map(t=><div className="entity-row" key={t.id}><span className="entity-emblem"><ClipboardList size={20}/></span><div><b>{t.description} {t.tooth&&`· Tooth ${t.tooth}`}</b><small>{t.visit_no} · {t.status} · {rupees(t.amount_paise)}</small></div></div>)}{!(cache.treatments||[]).length&&<Empty/>}</Card></>}
-function Billing({cache,eid,post,busy,patientId,api}){const [report,setReport]=useState(null),[reportError,setReportError]=useState('');const openReport=async id=>{try{setReportError('');setReport(await api(`/entities/${eid}/v3/invoices/${id}/report`))}catch(e){setReportError(e.message)}};const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),description:'',amount:''});const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Invoice</NewAction></div><Drawer open={createOpen} title="New Invoice" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create invoice"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveAndClose(`/entities/${eid}/invoices`,{...f,patient_id:Number(f.patient_id)})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Procedure / invoice description"><textarea required value={f.description} onChange={e=>setF({...f,description:e.target.value})}/></Field><Field label="Invoice total (₹)"><input required type="number" step=".01" min=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field><button className="primary" disabled={busy}>Issue invoice</button><p className="helper">This MVP records basic direct invoices. Estimates, tax calculation, credit notes, and signed financial posting are not implemented yet.</p></form></Card></Drawer><Card><Heading title="Invoice ledger"/><div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Patient</th><th>Total</th><th>Balance</th></tr></thead><tbody>{(cache.invoices||[]).map(i=><tr key={i.id} role="button" tabIndex={0} className="clickable-patient-row" onClick={()=>openReport(i.id)} onKeyDown={e=>{if(e.key==='Enter')openReport(i.id)}}><td>{i.invoice_no}</td><td>{i.patient_name}</td><td>{rupees(i.total_paise)}</td><td>{rupees(i.balance_paise)}</td></tr>)}</tbody></table>{!(cache.invoices||[]).length&&<Empty/>}</div></Card>{reportError&&<p className="alert danger">{reportError}</p>}<Drawer open={!!report} onClose={()=>setReport(null)} title={'Read-only Invoice Report · '+(report?.invoice?.invoice_no||'')}><Card><p><strong>{report?.entity?.name}</strong></p><p>{report?.patient?.name} · {report?.patient?.uhid}</p><p>{report?.invoice?.description}</p><div className="scroll-list">{(report?.lines||[]).map(l=><div key={l.id} className="registration"><div><b>{l.description}</b><small>Qty {l.quantity} · {l.adjust_kind} {l.adjust_value}</small></div><b>{rupees(l.net_paise)}</b></div>)}</div><p><strong>Invoice total:</strong> {rupees(report?.invoice?.total_paise||0)}</p><p><strong>Amount to collect:</strong> {rupees(report?.balance_paise||0)}</p><h3>Payment allocations</h3>{(report?.receipts||[]).map(r=><p key={r.id}>{r.receipt_no} · {rupees(r.amount_paise)}</p>)}<h3>Write-offs / Credits</h3>{(report?.writeoffs||[]).map(w=><p key={w.id}>{rupees(w.amount_paise)} · {w.reason}</p>)}{(report?.credits||[]).map(c=><p key={c.id}>{rupees(c.amount_paise)}</p>)}<button className="outline" type="button" onClick={()=>window.print()}>Print</button></Card></Drawer></>}
-function Payments({cache,eid,post,busy,patientId}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),amount:'',method:'upi',reference:'',allocations:{}});const invoices=(cache.invoices||[]).filter(i=>i.patient_id===Number(f.patient_id)&&i.balance_paise>0);const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>Receive Payment</NewAction></div><Drawer open={createOpen} title="Receive Payment" onClose={()=>setCreateOpen(false)}><Card><Heading title="Receive payment"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();let allocations=Object.entries(f.allocations).filter(([k,v])=>Number(v)>0).map(([k,v])=>({invoice_id:Number(k),amount:String(v)}));await saveAndClose(`/entities/${eid}/receipts`,{...f,patient_id:Number(f.patient_id),allocations})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value,allocations:{}})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<div className="inline-2"><Field label="Amount received (₹)"><input required type="number" min=".01" step=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field><Field label="Payment mode"><select value={f.method} onChange={e=>setF({...f,method:e.target.value})}>{['upi','cash','card','bank','other'].map(v=><option key={v} value={v}>{v.toUpperCase()}</option>)}</select></Field></div><Field label="Reference"><input value={f.reference} onChange={e=>setF({...f,reference:e.target.value})}/></Field><div><b>Tag against outstanding invoices</b><p className="helper">Unallocated payment becomes patient advance.</p>{invoices.map(i=><div className="allocation-row" key={i.id}><div><b>{i.invoice_no}</b><small>Due {rupees(i.balance_paise)}</small></div><input aria-label={'Allocation '+i.invoice_no} type="number" step=".01" min="0" max={i.balance_paise/100} placeholder="₹ 0.00" value={f.allocations[i.id]||''} onChange={e=>setF({...f,allocations:{...f.allocations,[i.id]:e.target.value}})}/></div>)}</div><button className="primary" disabled={busy}>Post receipt</button></form></Card></Drawer><Card><Heading title="Recent receipts"/><div className="table-wrap"><table><thead><tr><th>Receipt</th><th>Method</th><th>Amount</th><th>Status / correction</th></tr></thead><tbody>{(cache.receipts||[]).map(r=><tr key={r.id}><td>{r.receipt_no}</td><td>{r.method.toUpperCase()}</td><td>{rupees(r.amount_paise)}</td><td>{r.reversed?<span className="pill">Reversed — {r.reversal_reason}</span>:<button className="outline" disabled={busy} onClick={async()=>{const reason=await promptAction('Reason for reversing '+r.receipt_no+' (minimum 5 characters):',5);if(reason&&reason.trim().length>=5&&await confirmAction('Reverse this receipt and reopen its invoice allocations?',true))post(`/entities/${eid}/receipts/${r.id}/reverse`,{reason:reason.trim()})}}>Reverse (admin)</button>}</td></tr>)}</tbody></table>{!(cache.receipts||[]).length&&<Empty/>}</div></Card></>}
+ {chosenDoctors.map((id,index)=>{const doctor=doctors.find(d=>d.id===id),row=bookingRows[id];if(!row)return null;
+ const enforced=(cache['doctor-booking-rules']||[]).some(rule=>rule.doctor_id===id&&rule.enforce_slots);
+ const slots=enforced&&row.date?scheduledOpeningHours(cache,id,row.date):[];
+ const times=[...new Set(slots.map(slot=>doctorTime(slot.start_minute)+'–'+doctorTime(slot.end_minute)))];
+ return <section className="rd-doctor-booking-card" key={id}><div className="rd-doctor-booking-head"><strong>{index+1}. {displayLabel(doctor?.name||'Doctor')}</strong><button type="button" className="outline" onClick={()=>toggleDoctor(id)} aria-label={'Remove '+doctor?.name}>Remove</button></div><Field label="Appointment Date"><input required type="date" value={row.date} onChange={e=>updateRow(id,'date',e.target.value)}/></Field>{enforced&&row.date&&<p className="helper">{times.length?'Opening hours (IST) '+times.join(', '):'No opening hours scheduled for this date.'}</p>}<div className="inline-2"><Field label="Start Time"><input required type="time" value={row.time} onChange={e=>updateRow(id,'time',e.target.value)}/></Field><Field label="End Time"><input required type="time" value={bookingEnd(row.time,row.duration)} onChange={e=>updateEnd(id,e.target.value)}/></Field></div><div className="inline-2"><Field label="Duration (minutes)"><input required type="number" min="5" max="240" step="1" value={row.duration} onChange={e=>updateRow(id,'duration',e.target.value)}/></Field>{feature?.chair_ot_enabled&&<Field label="Chair / OT"><select value={row.resource_id} onChange={e=>updateRow(id,'resource_id',e.target.value)}><option value="">No resource</option>{resources.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></Field>}</div><div style={{display:'flex',gap:6,flexWrap:'wrap'}}>{[15,30,45,60,90].map(n=><button key={n} type="button" className={Number(row.duration)===n?'primary':'outline'} style={{flex:1,padding:'5px 8px',minWidth:0}} aria-pressed={Number(row.duration)===n} onClick={()=>updateRow(id,'duration',n)}>{n}m</button>)}</div>{(!bookingEnd(row.time,row.duration)||Number(row.duration)<5||Number(row.duration)>240)&&<small className="alert danger" role="alert">Choose an end time after the start on the same day, with a duration of 5–240 minutes.</small>}<Field label="Reason for Appointment"><input required value={row.reason} onChange={e=>updateRow(id,'reason',e.target.value)} placeholder="Consultation, review, treatment…"/></Field></section>})}
+ {formError&&<p className="alert danger" role="alert">{formError}</p>}<p className="helper">Each doctor receives a separate appointment. All bookings are saved together only when every appointment passes availability checks.</p><button className="primary" disabled={busy||!chosenPatient||!chosenDoctors.length}><CalendarClock size={17}/> Book {chosenDoctors.length||''} Appointment{chosenDoctors.length===1?'':'s'}</button>{!doctors.length&&<p className="helper">Add a doctor first.</p>}</form></Card></Drawer><Card><Heading title="Appointment schedule" action={<div className="tabs">{appointmentViews.map(v=><button type="button" key={v} className={view===v?'active':''} aria-pressed={view===v} onClick={()=>setView(v)}>{v}</button>)}</div>}/><AppointmentCalendar openRegistration={setReviewRegistrationId} cache={cache} view={view} appointments={list} doctors={doctors} eid={eid} post={post} busy={busy} openPatient={openPatient} showResources={!!feature?.chair_ot_enabled} timeoff={cache['doctor-time-off']||[]}/></Card>{reviewRegistrationId&&<PatientRegistrationEntry key={reviewRegistrationId} {...{cache,eid,username,api,post,busy,openPatient}} registrationId={reviewRegistrationId} onClose={()=>setReviewRegistrationId(null)}/>}</>}
+function Clinical({cache,eid,post,busy,patientId}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),doctor_id:'',complaint:'',diagnosis:'',notes:''});const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({patient_id:String(patientId||''),doctor_id:'',complaint:'',diagnosis:'',notes:''})}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Visit</NewAction></div><Drawer repeatEntry open={createOpen} title="New Visit" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create clinical visit"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveEntry(`/entities/${eid}/visits`,{...f,patient_id:Number(f.patient_id),doctor_id:Number(f.doctor_id)||null})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Doctor"><select value={f.doctor_id} onChange={e=>setF({...f,doctor_id:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Chief complaint"><textarea required value={f.complaint} onChange={e=>setF({...f,complaint:e.target.value})}/></Field><Field label="Diagnosis"><textarea value={f.diagnosis} onChange={e=>setF({...f,diagnosis:e.target.value})}/></Field><Field label="Clinical notes"><textarea rows="3" value={f.notes} onChange={e=>setF({...f,notes:e.target.value})}/></Field><button className="primary" disabled={busy}>Create visit</button></form></Card></Drawer><Card><Heading title="Recent visits"/>{(cache.visits||[]).map(v=><div key={v.id} className="entity-row"><span className="entity-emblem"><HeartPulse size={20}/></span><div><b>{v.patient_name}</b><small>{v.visit_no} · {v.complaint}</small><small>{v.diagnosis}</small></div></div>)}{!(cache.visits||[]).length&&<Empty/>}</Card></>}
+function Treatments({cache,eid,post,busy}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({visit_id:'',description:'',tooth:'',planned_by:'',performed_by:'',status:'planned',amount:'0'});const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({visit_id:'',description:'',tooth:'',planned_by:'',performed_by:'',status:'planned',amount:'0'})}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Treatment Plan</NewAction></div><Drawer repeatEntry open={createOpen} title="New Treatment Plan" onClose={()=>setCreateOpen(false)}><Card><Heading title="Add treatment plan item"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveEntry(`/entities/${eid}/treatments`,{...f,visit_id:Number(f.visit_id),planned_by:Number(f.planned_by)||null,performed_by:Number(f.performed_by)||null})}}><Field label="Visit"><select required value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">Choose visit</option>{(cache.visits||[]).map(v=><option key={v.id} value={v.id}>{v.visit_no} · {v.patient_name}</option>)}</select></Field><Field label="Procedure"><input required value={f.description} onChange={e=>setF({...f,description:e.target.value})} placeholder="Example: RCT"/></Field><div className="inline-2"><Field label="Tooth (FDI)"><input value={f.tooth} onChange={e=>setF({...f,tooth:e.target.value})} placeholder="16"/></Field><Field label="Estimated amount (₹)"><input type="number" min="0" step=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field></div><Field label="Planned by"><select value={f.planned_by} onChange={e=>setF({...f,planned_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Performed by"><select value={f.performed_by} onChange={e=>setF({...f,performed_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Status"><select value={f.status} onChange={e=>setF({...f,status:e.target.value})}><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="completed">Completed</option></select></Field><button className="primary" disabled={busy}>Save procedure</button></form></Card></Drawer><Card><Heading title="Treatment records"/>{(cache.treatments||[]).map(t=><div className="entity-row" key={t.id}><span className="entity-emblem"><ClipboardList size={20}/></span><div><b>{t.description} {t.tooth&&`· Tooth ${t.tooth}`}</b><small>{t.visit_no} · {t.status} · {rupees(t.amount_paise)}</small></div></div>)}{!(cache.treatments||[]).length&&<Empty/>}</Card></>}
+function Billing({cache,eid,post,busy,patientId,api}){const [report,setReport]=useState(null),[reportError,setReportError]=useState('');const openReport=async id=>{try{setReportError('');setReport(await api(`/entities/${eid}/v3/invoices/${id}/report`))}catch(e){setReportError(e.message)}};const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),description:'',amount:''});const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({patient_id:String(patientId||''),description:'',amount:''})}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Invoice</NewAction></div><Drawer repeatEntry open={createOpen} title="New Invoice" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create invoice"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveEntry(`/entities/${eid}/invoices`,{...f,patient_id:Number(f.patient_id)})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Procedure / invoice description"><textarea required value={f.description} onChange={e=>setF({...f,description:e.target.value})}/></Field><Field label="Invoice total (₹)"><input required type="number" step=".01" min=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field><button className="primary" disabled={busy}>Issue invoice</button><p className="helper">This MVP records basic direct invoices. Estimates, tax calculation, credit notes, and signed financial posting are not implemented yet.</p></form></Card></Drawer><Card><Heading title="Invoice ledger"/><div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Patient</th><th>Total</th><th>Balance</th></tr></thead><tbody>{(cache.invoices||[]).map(i=><tr key={i.id} role="button" tabIndex={0} className="clickable-patient-row" onClick={()=>openReport(i.id)} onKeyDown={e=>{if(e.key==='Enter')openReport(i.id)}}><td>{i.invoice_no}</td><td>{i.patient_name}</td><td>{rupees(i.total_paise)}</td><td>{rupees(i.balance_paise)}</td></tr>)}</tbody></table>{!(cache.invoices||[]).length&&<Empty/>}</div></Card>{reportError&&<p className="alert danger">{reportError}</p>}<Drawer open={!!report} onClose={()=>setReport(null)} title={'Read-only Invoice Report · '+(report?.invoice?.invoice_no||'')}><Card><p><strong>{report?.entity?.name}</strong></p><p>{report?.patient?.name} · {report?.patient?.uhid}</p><p>{report?.invoice?.description}</p><div className="scroll-list">{(report?.lines||[]).map(l=><div key={l.id} className="registration"><div><b>{l.description}</b><small>Qty {l.quantity} · {l.adjust_kind} {l.adjust_value}</small></div><b>{rupees(l.net_paise)}</b></div>)}</div><p><strong>Invoice total:</strong> {rupees(report?.invoice?.total_paise||0)}</p><p><strong>Amount to collect:</strong> {rupees(report?.balance_paise||0)}</p><h3>Payment allocations</h3>{(report?.receipts||[]).map(r=><p key={r.id}>{r.receipt_no} · {rupees(r.amount_paise)}</p>)}<h3>Write-offs / Credits</h3>{(report?.writeoffs||[]).map(w=><p key={w.id}>{rupees(w.amount_paise)} · {w.reason}</p>)}{(report?.credits||[]).map(c=><p key={c.id}>{rupees(c.amount_paise)}</p>)}<button className="outline" type="button" onClick={()=>window.print()}>Print</button></Card></Drawer></>}
+function Payments({cache,eid,post,busy,patientId}){const [createOpen,setCreateOpen]=useState(false);const[f,setF]=useState({patient_id:String(patientId||''),amount:'',method:'upi',reference:'',allocations:{}});const invoices=(cache.invoices||[]).filter(i=>i.patient_id===Number(f.patient_id)&&i.balance_paise>0);const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({patient_id:String(patientId||''),amount:'',method:'upi',reference:'',allocations:{}})}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>Receive Payment</NewAction></div><Drawer repeatEntry open={createOpen} title="Receive Payment" onClose={()=>setCreateOpen(false)}><Card><Heading title="Receive payment"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();let allocations=Object.entries(f.allocations).filter(([k,v])=>Number(v)>0).map(([k,v])=>({invoice_id:Number(k),amount:String(v)}));await saveEntry(`/entities/${eid}/receipts`,{...f,patient_id:Number(f.patient_id),allocations})}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value,allocations:{}})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<div className="inline-2"><Field label="Amount received (₹)"><input required type="number" min=".01" step=".01" value={f.amount} onChange={e=>setF({...f,amount:e.target.value})}/></Field><Field label="Payment mode"><select value={f.method} onChange={e=>setF({...f,method:e.target.value})}>{['upi','cash','card','bank','other'].map(v=><option key={v} value={v}>{v.toUpperCase()}</option>)}</select></Field></div><Field label="Reference"><input value={f.reference} onChange={e=>setF({...f,reference:e.target.value})}/></Field><div><b>Tag against outstanding invoices</b><p className="helper">Unallocated payment becomes patient advance.</p>{invoices.map(i=><div className="allocation-row" key={i.id}><div><b>{i.invoice_no}</b><small>Due {rupees(i.balance_paise)}</small></div><input aria-label={'Allocation '+i.invoice_no} type="number" step=".01" min="0" max={i.balance_paise/100} placeholder="₹ 0.00" value={f.allocations[i.id]||''} onChange={e=>setF({...f,allocations:{...f.allocations,[i.id]:e.target.value}})}/></div>)}</div><button className="primary" disabled={busy}>Post receipt</button></form></Card></Drawer><Card><Heading title="Recent receipts"/><div className="table-wrap"><table><thead><tr><th>Receipt</th><th>Method</th><th>Amount</th><th>Status / correction</th></tr></thead><tbody>{(cache.receipts||[]).map(r=><tr key={r.id}><td>{r.receipt_no}</td><td>{r.method.toUpperCase()}</td><td>{rupees(r.amount_paise)}</td><td>{r.reversed?<span className="pill">Reversed — {r.reversal_reason}</span>:<button className="outline" disabled={busy} onClick={async()=>{const reason=await promptAction('Reason for reversing '+r.receipt_no+' (minimum 5 characters):',5);if(reason&&reason.trim().length>=5&&await confirmAction('Reverse this receipt and reopen its invoice allocations?',true))post(`/entities/${eid}/receipts/${r.id}/reverse`,{reason:reason.trim()})}}>Reverse (admin)</button>}</td></tr>)}</tbody></table>{!(cache.receipts||[]).length&&<Empty/>}</div></Card></>}
 function Resources({cache}){return <Card><Heading title="Dental chairs & operation theatres"/><div className="resource-grid">{(cache.resources||[]).map(r=><div className="resource-tile" key={r.id}>{r.type==='chair'?<Armchair size={29}/>:<Activity size={29}/>}<b>{r.name}</b><span className="pill green">Configured</span></div>)}</div>{!(cache.resources||[]).length&&<Empty text="No chairs or OTs configured for this entity."/>}</Card>}
 
 const weekdayNames=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const dateKey=d=>{const yy=d.getFullYear(),mm=String(d.getMonth()+1).padStart(2,'0'),dd=String(d.getDate()).padStart(2,'0');return `${yy}-${mm}-${dd}`};
-function DoctorSlots({eid,cache,post,busy}) {
- const [slotOpen,setSlotOpen]=useState(false),[offOpen,setOffOpen]=useState(false);
- const doctors=cache.doctors||[],slots=cache['doctor-slots']||[],monthlySlots=cache['doctor-slots/monthly']||[],timeoff=cache['doctor-time-off']||[],rules=cache['doctor-booking-rules']||[];
- const [f,setF]=useState({doctor_id:'',recurrence:'weekly',weekdays:[0],month_days:[1],allow_multiple_appointments:false,windows:[{start_time:'09:00',end_time:'13:00',slot_minutes:30}]}),[leave,setLeave]=useState({doctor_id:'',start_time:'',end_time:'',reason:''});
- const [slotError,setSlotError]=useState('');
+function DoctorIcon({size=19}){
+ return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 48 48" fill="none"
+  stroke="currentColor" strokeWidth="2.65" strokeLinecap="round" strokeLinejoin="round">
+  <circle cx="16.3" cy="12.2" r="6.6"/>
+  <path d="M4.5 40v-4a10 10 0 0 1 10-10H19m8-8h-3v6a6 6 0 0 0 12 0v-6h-3m-3 12v6a5.5 5.5 0 0 0 11 0v-3"/>
+  <circle cx="41" cy="29.5" r="3.4"/>
+ </svg>;
+}
+
+const doctorDepartments=['Orthodontics','Pediatric Dentistry','Endodontics','Periodontics','Prosthodontics','Oral and Maxillofacial Surgery','General Dentistry'];
+const doctorSections=[['overview','Doctor Overview',DoctorIcon],['slots','Appointment Slots',CalendarDays],['time-off','Doctor Time Off',Clock3]];
+const initialDoctorSchedule={recurrence:'weekly',weekdays:[0],month_days:[1],allow_multiple_appointments:false,windows:[{start_time:'09:00',end_time:'13:00',slot_minutes:30}]};
+const initialDoctorLeave={start_time:'',end_time:'',reason:''};
+const doctorTime=minutes=>[Math.floor(minutes/60),minutes%60].map(part=>String(part).padStart(2,'0')).join(':');
+const doctorBlockDate=instant=>new Date(instant).toLocaleString('en-IN',{day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'});
+
+function DoctorCredentials({doctor}){
+ if(!doctor.department&&!doctor.qualifications)return null;
+ return <span className="rd-doctor-credentials">{doctor.department&&<strong>{doctor.department}</strong>}{doctor.department&&doctor.qualifications&&' · '}{doctor.qualifications}</span>;
+}
+
+function DoctorDetailsForm({eid,doctor,post,busy,onClose}){
+ const [details,setDetails]=useState(()=>({name:doctor?.name||'',department:doctor?.department||'',qualifications:doctor?.qualifications||''}));
+ const [error,setError]=useState(''),[added,setAdded]=useState('');
+ const nameInput=useRef(null);
+ const update=event=>setDetails(previous=>({...previous,[event.target.name]:event.target.value}));
+ const save=async event=>{
+  event.preventDefault();
+  if(busy)return;
+  setError('');setAdded('');
+  const data=Object.fromEntries(Object.entries(details).map(([field,value])=>[field,value.trim()]));
+  if(data.name.length<2){setError('Enter the doctor’s name.');nameInput.current?.focus();return}
+  const endpoint='/entities/'+eid+'/doctors'+(doctor?'/'+doctor.id:'');
+  if(!await post(endpoint,data,doctor?'PUT':'POST')){
+   setError(doctor?'Could not save the doctor’s details.':'Could not add the doctor.');
+   nameInput.current?.focus();
+   return;
+  }
+  if(doctor){onClose();return}
+  setDetails({name:'',department:'',qualifications:''});
+  setAdded(data.name);
+  nameInput.current?.focus();
+ };
+ return <Drawer open title={doctor?'Edit Doctor':'Add Doctor'} onClose={()=>{if(!busy)onClose()}} dismissOnBackdrop={false}>
+  <Card><form className="form-grid" onSubmit={save}>
+   <Field label="Doctor's name"><input ref={nameInput} name="name" required minLength={2} maxLength={120} placeholder="Dr. ..." value={details.name} onChange={update} readOnly={busy} autoFocus/></Field>
+   <Field label="Department"><input name="department" list="doctor-departments" maxLength={120} placeholder="Select or enter a department" value={details.department} onChange={update} readOnly={busy}/></Field>
+   <datalist id="doctor-departments">{doctorDepartments.map(department=><option key={department} value={department}/>)}</datalist>
+   <Field label="Qualifications"><input name="qualifications" maxLength={240} placeholder="e.g. BDS, MDS (Orthodontics)" value={details.qualifications} onChange={update} readOnly={busy}/></Field>
+   {added&&<p className="alert success" role="status">{added} added. Enter the next doctor’s name.</p>}
+   {error&&<p className="alert danger" role="alert">{error}</p>}
+   <div className="rd-form-actions"><button className="primary" disabled={busy}>{doctor?<Save size={16}/>:<Plus size={16}/>} {doctor?'Save Changes':'Add Doctor'}</button></div>
+  </form></Card>
+ </Drawer>;
+}
+
+function DoctorDirectory({eid,entity,cache,post,busy}){
+ const [query,setQuery]=useState(''),[doctorId,setDoctorId]=useState(null),[adding,setAdding]=useState(false);
+ const searchInput=useRef(null);
+ const doctors=cache.doctors||[];
+ const selected=doctors.find(doctor=>doctor.id===doctorId);
+ const canManage=Boolean(entity?.can_manage_doctors);
+ const match=query.trim().toLocaleLowerCase();
+ const visible=doctors.filter(doctor=>[doctor.name,doctor.department].some(value=>value?.toLocaleLowerCase().includes(match)))
+  .sort((a,b)=>a.name.localeCompare(b.name,'en-IN'));
+ const back=()=>{
+  setDoctorId(null);
+  requestAnimationFrame(()=>searchInput.current?.focus({preventScroll:true}));
+ };
+ if(selected)return <DoctorProfile key={selected.id} doctor={selected} {...{eid,entity,cache,post,busy,canManage}} onBack={back}/>;
+ return <>
+  {canManage&&<div className="patient-action-bar"><NewAction onClick={()=>setAdding(true)}>Add Doctor</NewAction></div>}
+  <div className="rd-patient-searchbar"><label className="rd-patient-search">
+   <Search size={18} aria-hidden="true"/><input ref={searchInput} type="search" aria-label="Search doctors by name or department" placeholder="Search by name or department…" value={query} onChange={event=>setQuery(event.target.value)}/>
+  </label></div>
+  <Card><div className="rd-doctor-directory-label">Doctor Name</div>
+   {visible.map(doctor=><button type="button" className="rd-doctor-directory-row" key={doctor.id} onClick={()=>setDoctorId(doctor.id)}>
+    <span className="patient-avatar"><DoctorIcon size={23}/></span>
+    <span className="rd-doctor-row-name"><b>{doctor.name}</b><DoctorCredentials doctor={doctor}/></span>
+    <ChevronRight size={17} aria-hidden="true"/>
+   </button>)}
+   {!visible.length&&<Empty text={doctors.length?'No matching doctors.':'No doctors added yet.'}/>}
+  </Card>
+  {adding&&canManage&&<DoctorDetailsForm {...{eid,post,busy}} onClose={()=>setAdding(false)}/>}
+ </>;
+}
+
+function DoctorProfile({doctor,eid,entity,cache,post,busy,canManage,onBack}){
+ const [section,setSection]=useState('overview'),[openForm,setOpenForm]=useState(null);
+ const [f,setF]=useState(initialDoctorSchedule),[leave,setLeave]=useState(initialDoctorLeave);
+ const [slotError,setSlotError]=useState(''),[leaveError,setLeaveError]=useState('');
  const [monthPreview,setMonthPreview]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1));
+ const nameHeading=useRef(null);
+ useEffect(()=>{nameHeading.current?.focus({preventScroll:true})},[]);
+ const closeForm=()=>{if(!busy)setOpenForm(null)};
+ const slots=(cache['doctor-slots']||[]).filter(slot=>slot.doctor_id===doctor.id);
+ const monthlySlots=(cache['doctor-slots/monthly']||[]).filter(slot=>slot.doctor_id===doctor.id);
+ const timeoff=(cache['doctor-time-off']||[]).filter(block=>block.doctor_id===doctor.id);
+ const rule=(cache['doctor-booking-rules']||[]).find(rule=>rule.doctor_id===doctor.id);
+ const upcoming=timeoff.find(block=>Date.parse(block.end_time)>Date.now());
+ const hours=rule?.enforce_slots?'Opening hours enforced':'Opening hours advisory';
+ const booking=rule?.allow_multiple_appointments?'Multiple appointments allowed':'Single appointment at a time';
  const monthOffset=(monthPreview.getDay()+6)%7;
  const monthLast=new Date(monthPreview.getFullYear(),monthPreview.getMonth()+1,0).getDate();
  const toggleSlotDay=(key,day)=>setF(old=>({...old,[key]:old[key].includes(day)?old[key].filter(x=>x!==day):[...old[key],day].sort((a,b)=>a-b)}));
  const setSlotWindow=(i,key,value)=>setF(old=>({...old,windows:old.windows.map((w,n)=>i===n?{...w,[key]:value}:w)}));
- const saveSlot=async(...args)=>{const result=await post(...args);if(result)setSlotOpen(false);return result};const saveOff=async(...args)=>{const result=await post(...args);if(result)setOffOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setSlotOpen(true)}>Add Slot</NewAction><button className="outline" onClick={()=>setOffOpen(true)}><Plus size={16}/> Doctor Time Off</button></div><Drawer open={slotOpen} title="Add Doctor Slots" onClose={()=>setSlotOpen(false)}><Card><Heading title="Doctor opening schedule"/><p className="helper">Add multiple opening windows for a doctor. Times follow Asia/Kolkata; overlapping slots are not allowed.</p>
- <form className="form-grid rd-slot-form" onSubmit={async e=>{e.preventDefault();setSlotError('');if(f.recurrence==='weekly'&&!f.weekdays.length){setSlotError('Select at least one weekday.');return}if(f.recurrence==='monthly'&&!f.month_days.length){setSlotError('Select at least one calendar date.');return}
+ const schedule=[...slots.map(slot=>({...slot,day:weekdayNames[slot.weekday],path:String(slot.id)})),
+  ...monthlySlots.map(slot=>({...slot,day:'Monthly · '+slot.month_day,path:'monthly/'+slot.id}))];
+ const openSlots=()=>{
+  setF({...initialDoctorSchedule,allow_multiple_appointments:Boolean(rule?.allow_multiple_appointments)});
+  setSlotError('');
+  setOpenForm('slot');
+ };
+ return <div className="rd-doctor-profile">
+  <button type="button" className="outline patient-back" onClick={onBack}>← All Doctors</button>
+  <div className="patient-banner rd-doctor-banner"><div className="patient-identity">
+   <span className="patient-avatar"><DoctorIcon size={27}/></span>
+   <div><h2 tabIndex={-1} ref={nameHeading}>{doctor.name}</h2><DoctorCredentials doctor={doctor}/><small>{entity.name}</small></div>
+  </div></div>
+  <div className="patient-workspace-body">
+   <nav className="patient-menu rd-doctor-nav" aria-label="Doctor profile sections">
+    {doctorSections.map(([key,label,Icon])=><button type="button" className={'patient-menu-link'+(section===key?' active':'')} key={key} aria-current={section===key?'page':undefined} onClick={()=>setSection(key)}><Icon size={16} aria-hidden="true"/>{label}</button>)}
+   </nav>
+   <section className="rd-doctor-section" aria-label={doctorSections.find(([key])=>key===section)[1]}>
+    {section==='overview'&&<Card>
+     <Heading title="Doctor Overview" action={canManage&&<button type="button" className="outline" onClick={()=>setOpenForm('edit')}><Pencil size={16}/> Edit Doctor</button>}/>
+     <div className="rd-doctor-summary"><strong>Opening Hours</strong><span>{hours} · {booking}</span></div>
+     <div className="rd-doctor-summary"><strong>Upcoming Time Off</strong><span>{upcoming?[doctorBlockDate(upcoming.start_time),doctorBlockDate(upcoming.end_time)].join(' – '):'No upcoming time off.'}</span></div>
+    </Card>}
+    {section==='slots'&&<Card>
+     <Heading title="Appointment Slots" action={canManage&&<NewAction onClick={openSlots}>Add Slot</NewAction>}/>
+     <div className="rd-doctor-summary"><strong>{hours}</strong><span>{booking}. Times are shown in India Standard Time.</span></div>
+     {schedule.length>0?<div className="table-wrap"><table><thead><tr><th>Day</th><th>Hours</th>{canManage&&<th>Action</th>}</tr></thead><tbody>
+      {schedule.map(slot=><tr key={slot.path}><td>{slot.day}</td><td>{doctorTime(slot.start_minute)} – {doctorTime(slot.end_minute)}</td>
+       {canManage&&<td><button type="button" className="outline" disabled={busy} onClick={()=>post('/entities/'+eid+'/doctor-slots/'+slot.path,null,'DELETE')}>Disable</button></td>}
+      </tr>)}
+     </tbody></table></div>:<Empty text="No opening slots configured."/>}
+    </Card>}
+    {section==='time-off'&&<Card>
+     <Heading title="Doctor Time Off" action={canManage&&<NewAction onClick={()=>{setLeave(initialDoctorLeave);setLeaveError('');setOpenForm('time-off')}}>Block Time</NewAction>}/>
+     {timeoff.length>0?<div className="table-wrap"><table><thead><tr><th>From</th><th>Until</th><th>Reason</th><th>Booking</th></tr></thead><tbody>
+      {timeoff.map(block=><tr key={block.id}><td>{doctorBlockDate(block.start_time)}</td><td>{doctorBlockDate(block.end_time)}</td><td>{block.reason||'—'}</td><td><span className="rd-doctor-blocked">Blocked</span></td></tr>)}
+     </tbody></table></div>:<Empty text="No time off recorded."/>}
+    </Card>}
+   </section>
+  </div>
+  {openForm==='edit'&&canManage&&<DoctorDetailsForm {...{eid,doctor,post,busy}} onClose={closeForm}/>}
+  {canManage&&<>
+ <Drawer repeatEntry open={openForm==='slot'} title="Add Doctor Slots" onClose={closeForm}><Card><Heading title={doctor.name}/><p className="helper">Add multiple opening windows for a doctor. Times follow Asia/Kolkata; overlapping slots are not allowed.</p>
+ <form className="form-grid rd-slot-form" onSubmit={async e=>{e.preventDefault();if(busy)return;setSlotError('');if(f.recurrence==='weekly'&&!f.weekdays.length){setSlotError('Select at least one weekday.');return}if(f.recurrence==='monthly'&&!f.month_days.length){setSlotError('Select at least one calendar date.');return}
  const windows=f.windows.map(w=>({...w,slot_minutes:30}));if(windows.some(w=>{const start=Number(w.start_time.slice(0,2))*60+Number(w.start_time.slice(3,5)),end=Number(w.end_time.slice(0,2))*60+Number(w.end_time.slice(3,5));return !w.start_time||!w.end_time||end<=start})){setSlotError('Opening hours must end after the starting time.');return}
  const ordered=[...windows].sort((a,b)=>a.start_time.localeCompare(b.start_time));if(ordered.some((w,i)=>i&&w.start_time<ordered[i-1].end_time)){setSlotError('Time windows cannot overlap.');return}
- const result=await saveSlot(`/entities/${eid}/doctor-slots/batch`,{...f,doctor_id:Number(f.doctor_id),windows});if(!result)setSlotError('Unable to save. Check existing overlapping slots.')} }>
- <Field label="Doctor"><select required value={f.doctor_id} onChange={e=>setF({...f,doctor_id:e.target.value})}><DoctorOptions doctors={doctors}/></select></Field>
+ const result=await post(`/entities/${eid}/doctor-slots/batch`,{...f,doctor_id:doctor.id,windows});if(result)setF({...initialDoctorSchedule,allow_multiple_appointments:f.allow_multiple_appointments});else setSlotError('Unable to save. Check existing overlapping slots.')} }>
  <Field label="Recurrence"><div className="rd-slot-recurrence" role="group" aria-label="Schedule recurrence">{[['daily','Daily'],['weekly','Weekly'],['monthly','Monthly']].map(([value,label])=><button type="button" key={value} aria-pressed={f.recurrence===value} className={f.recurrence===value?'active':''} onClick={()=>{setSlotError('');setF(old=>({...old,recurrence:value}))}}>{label}</button>)}</div></Field>
  {f.recurrence==='daily'&&<p className="helper">Every day, Monday through Sunday.</p>}
  {f.recurrence==='weekly'&&<fieldset className="rd-slot-day-selector"><legend>Select one or more weekdays</legend><div className="rd-slot-days">{weekdayNames.map((day,i)=><label key={i} className={f.weekdays.includes(i)?'selected':''}><input type="checkbox" checked={f.weekdays.includes(i)} onChange={()=>toggleSlotDay('weekdays',i)}/>{day.slice(0,3)}</label>)}</div></fieldset>}
@@ -377,69 +717,198 @@ function DoctorSlots({eid,cache,post,busy}) {
  <div className="rd-slot-window-header"><strong>Opening windows</strong><button type="button" className="outline" disabled={f.windows.length>=12} onClick={()=>setF(old=>({...old,windows:[...old.windows,{start_time:'14:00',end_time:'17:00',slot_minutes:30}]}))}><Plus size={15}/> Add Time Slot</button></div>
  {f.windows.map((w,i)=><div key={i} className="rd-slot-window"><span className="rd-slot-window-number">Slot {i+1}</span><div className="rd-slot-window-fields"><Field label="Opens"><input type="time" required value={w.start_time} onChange={e=>setSlotWindow(i,'start_time',e.target.value)}/></Field><Field label="Closes"><input type="time" required value={w.end_time} onChange={e=>setSlotWindow(i,'end_time',e.target.value)}/></Field></div>{f.windows.length>1&&<button type="button" className="outline rd-slot-remove" onClick={()=>setF(old=>({...old,windows:old.windows.filter((_,j)=>i!==j)}))}>Remove</button>}</div>)}
  {slotError&&<p role="alert" className="rd-slot-error">{slotError}</p>}
- <div className="rd-form-actions"><button disabled={busy||!doctors.length} className="primary"><Plus size={17}/> Save {f.recurrence==='daily'?'Daily':f.recurrence==='weekly'?'Weekly':'Monthly'} Slots</button></div></form></Card></Drawer><Drawer open={offOpen} title="Doctor Time Off" onClose={()=>setOffOpen(false)}><Card><Heading title="Doctor time off"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();await saveOff(`/entities/${eid}/doctor-time-off`,{...leave,doctor_id:Number(leave.doctor_id),start_time:new Date(leave.start_time).toISOString(),end_time:new Date(leave.end_time).toISOString()})}}><Field label="Doctor"><select required value={leave.doctor_id} onChange={e=>setLeave({...leave,doctor_id:e.target.value})}><DoctorOptions doctors={doctors}/></select></Field><div className="inline-2"><Field label="From"><input required type="datetime-local" value={leave.start_time} onChange={e=>setLeave({...leave,start_time:e.target.value})}/></Field><Field label="Until"><input required type="datetime-local" value={leave.end_time} onChange={e=>setLeave({...leave,end_time:e.target.value})}/></Field></div><Field label="Reason"><input value={leave.reason} onChange={e=>setLeave({...leave,reason:e.target.value})}/></Field><button disabled={busy||!doctors.length} className="outline">Block doctor availability</button></form></Card></Drawer><Card><Heading title="Doctor time-off history"/><div className="scroll-list">{timeoff.map(a=><div className="entity-row" key={a.id}><CalendarDays size={17}/><div><b>{doctors.find(d=>d.id===a.doctor_id)?.name}</b><small>{new Date(a.start_time).toLocaleString('en-IN')} → {new Date(a.end_time).toLocaleString('en-IN')}</small></div></div>)}</div></Card><Card><Heading title="Appointment opening-hour enforcement"/><p className="helper">Opening-hour enforcement is enabled when a doctor schedule is saved. Appointment duration is flexible within opening windows. Doctor blocks always prevent new bookings.</p><div className="scroll-list">{rules.map(r=><div className="entity-row" key={r.doctor_id}><div style={{flex:1}}><b>{displayLabel(r.name)}</b><small>{r.enforce_slots?'Opening hours enforced':'Legacy advisory mode · save a schedule to enable enforcement'} · {r.allow_multiple_appointments?'Multiple appointments allowed':'Single appointment at a time'}</small></div></div>)}</div></Card><Card><Heading title="Doctor opening schedule"/><div className="table-wrap"><table><thead><tr><th>Doctor</th><th>Day</th><th>Hours</th><th>Booking</th><th>Action</th></tr></thead><tbody>{[...slots.map(t=>({...t,recurrence:"weekly"})),...monthlySlots.map(t=>({...t,recurrence:"monthly"}))].map(t=><tr key={`${t.recurrence}-${t.id}`}><td>{t.doctor_name}</td><td>{t.recurrence==="monthly"?`Monthly · ${t.month_day}`:weekdayNames[t.weekday]}</td><td>{String(Math.floor(t.start_minute/60)).padStart(2,'0')}:{String(t.start_minute%60).padStart(2,'0')} – {String(Math.floor(t.end_minute/60)).padStart(2,'0')}:{String(t.end_minute%60).padStart(2,'0')}</td><td>{rules.find(r=>r.doctor_id===t.doctor_id)?.allow_multiple_appointments?'Multiple allowed':'Single appointment'}</td><td><button className="outline" disabled={busy} onClick={()=>post(`/entities/${eid}/doctor-slots/${t.recurrence==="monthly"?"monthly/":""}${t.id}`,null,'DELETE')}>Disable</button></td></tr>)}</tbody></table>{!slots.length&&!monthlySlots.length&&<Empty text="No opening slots configured."/>}</div></Card></>
+ <div className="rd-form-actions"><button disabled={busy} className="primary"><Plus size={17}/> Save {f.recurrence==='daily'?'Daily':f.recurrence==='weekly'?'Weekly':'Monthly'} Slots</button></div></form></Card></Drawer>
+   <Drawer repeatEntry open={openForm==='time-off'} title="Doctor Time Off" onClose={closeForm}><Card>
+    <Heading title={doctor.name}/>
+    <form className="form-grid" onSubmit={async event=>{
+     event.preventDefault();
+     if(busy)return;
+     setLeaveError('');
+     const start=new Date(leave.start_time),end=new Date(leave.end_time);
+     if(!(start<end)){setLeaveError('Time off must end after the starting time.');return}
+     const result=await post('/entities/'+eid+'/doctor-time-off',{doctor_id:doctor.id,start_time:start.toISOString(),end_time:end.toISOString(),reason:leave.reason});
+     if(result)setLeave(initialDoctorLeave);
+    }}>
+     <div className="inline-2"><Field label="From"><input required type="datetime-local" value={leave.start_time} onChange={e=>setLeave({...leave,start_time:e.target.value})}/></Field><Field label="Until"><input required type="datetime-local" value={leave.end_time} onChange={e=>setLeave({...leave,end_time:e.target.value})}/></Field></div>
+     <Field label="Reason"><input value={leave.reason} onChange={e=>setLeave({...leave,reason:e.target.value})}/></Field>
+     {leaveError&&<p className="alert danger" role="alert">{leaveError}</p>}
+     <div className="rd-form-actions"><button disabled={busy} className="primary">Block doctor availability</button></div>
+    </form>
+   </Card></Drawer>
+  </>}
+ </div>;
 }
 const appointmentStatusOptions=[
  {value:'booked',label:'Scheduled',color:'scheduled'},
  {value:'confirmed',label:'Confirmed',color:'confirmed'},
- {value:'checked_in',label:'Check In',color:'checkin'},
- {value:'completed',label:'Check Out',color:'checkout'},
+ {value:'checked_in',label:'Checked In',action:'Check In',color:'checkin'},
+ {value:'completed',label:'Checked Out',action:'Check Out',color:'checkout'},
  {value:'reschedule',label:'Reschedule',color:'reschedule'},
  {value:'cancelled',label:'Cancelled',color:'cancelled'}
 ];
 const normalizedStatus=s=>({arrived:'checked_in',waiting:'booked',in_treatment:'checked_in',no_show:'cancelled'}[s]||s);
-function localDateTimeValue(value){const d=new Date(value);if(!Number.isFinite(d.getTime()))return '';const p=x=>String(x).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`}
+const appointmentDayMs=86_400_000;
+const istOffset=330*60_000;
+const appointmentTodayCursor=()=>new Date(appointmentToday()+'T00:00:00Z');
+function appointmentInputValue(value){return new Date(Date.parse(value)+istOffset).toISOString().slice(0,16)}
+const appointmentClock=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
+const appointmentDateLabel=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'});
 function appointmentAge(dob){if(!dob)return null;const d=new Date(String(dob).slice(0,10)+'T12:00:00'),now=new Date();if(Number.isNaN(d.getTime()))return null;let age=now.getFullYear()-d.getFullYear();if(now.getMonth()<d.getMonth()||(now.getMonth()===d.getMonth()&&now.getDate()<d.getDate()))age--;return age>=0&&age<125?age:null}
-function AppointmentStatusMenu({value,patientName,disabled,onChange}){
- const [open,setOpen]=useState(false),root=useRef(null);
- useEffect(()=>{if(!open)return;const close=e=>{if(root.current&&!root.current.contains(e.target))setOpen(false)};const escape=e=>{if(e.key==='Escape')setOpen(false)};document.addEventListener('pointerdown',close);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',escape)}},[open]);
- const chosen=appointmentStatusOptions.find(x=>x.value===value)||appointmentStatusOptions[0];
- return <div className="rd-status-dropdown" ref={root}><button type="button" className={`rd-appointment-status rd-status-${chosen.color}`} aria-label={'Status for '+patientName} aria-haspopup="listbox" aria-expanded={open} disabled={disabled} onClick={()=>setOpen(x=>!x)}>{chosen.label}<span aria-hidden="true">{open?'⌃':'⌄'}</span></button>{open&&<div className="rd-status-menu" role="listbox" aria-label={'Change appointment status for '+patientName}>{appointmentStatusOptions.map(o=><button role="option" type="button" key={o.value} aria-selected={value===o.value} className={`rd-status-menu-item rd-status-${o.color}`} onClick={()=>{setOpen(false);onChange(o.value)}}>{o.label}</button>)}</div>}</div>
+function AppointmentStatusMenu({value,patientName,needsUhid,disabled,onChange}){
+ const [open,setOpen]=useState(false),root=useRef(null),trigger=useRef(null);
+ useEffect(()=>{
+  if(!open)return;
+  const close=event=>{if(!root.current?.contains(event.target))setOpen(false)};
+  document.addEventListener('pointerdown',close);
+  return()=>document.removeEventListener('pointerdown',close);
+ },[open]);
+ const chosen=appointmentStatusOptions.find(option=>option.value===value)||appointmentStatusOptions[0];
+ return <div className="rd-status-dropdown" ref={root} onKeyDown={event=>{
+  if(open&&event.key==='Escape'){event.stopPropagation();setOpen(false);trigger.current?.focus()}
+ }}>
+  <button type="button" ref={trigger} className={'rd-appointment-status rd-status-'+chosen.color}
+   aria-label={'Status for '+patientName} aria-haspopup="listbox" aria-expanded={open}
+   disabled={disabled} onClick={()=>setOpen(value=>!value)}>
+   <span>{needsUhid&&value==='checked_in'?'Check In':chosen.label}</span><span className="rd-status-caret" aria-hidden="true"/>
+  </button>
+  {open&&<div className="rd-status-menu" role="listbox" aria-label={'Change appointment status for '+patientName}>
+   {appointmentStatusOptions.map(option=><button role="option" type="button" key={option.value}
+    aria-selected={chosen.value===option.value} className={'rd-status-menu-item rd-status-'+option.color}
+    onClick={()=>{setOpen(false);trigger.current?.focus();onChange(option.value)}}>
+    <span>{chosen.value===option.value&&!(needsUhid&&option.value==='checked_in')?option.label:option.action||option.label}</span>{chosen.value===option.value&&<CheckCircle2 className="rd-status-check" size={12} aria-hidden="true"/>}
+   </button>)}
+  </div>}
+ </div>;
 }
-function CompactStatusFilter({options,value,onChange}){
- const [open,setOpen]=useState(false),root=useRef(null);
- useEffect(()=>{if(!open)return;const close=e=>{if(root.current&&!root.current.contains(e.target))setOpen(false)};const escape=e=>{if(e.key==='Escape')setOpen(false)};document.addEventListener('pointerdown',close);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',escape)}},[open]);
- const current=options.find(o=>o.value===value)||options[0];
- return <div className="rd-compact-filter" ref={root}><span className="rd-filter-label">Filter</span><button type="button" className={`rd-filter-trigger rd-status-${current.color}`} aria-haspopup="listbox" aria-expanded={open} aria-label={'Filter appointments: '+current.label} onClick={()=>setOpen(v=>!v)}>{current.label}<ChevronRight size={14} className={open?'is-open':''}/></button>{open&&<div className="rd-filter-menu" role="listbox" aria-label="Filter appointments by status">{options.map(o=><button type="button" role="option" aria-selected={value===o.value} key={o.value} className={`rd-filter-option rd-status-${o.color}`} onClick={()=>{onChange(o.value);setOpen(false)}}><span>{o.label}</span><small>{o.count}</small></button>)}</div>}</div>
+let nextAppointmentBadgeReplay=0;
+
+function AppointmentRow({item,view,openPatient,openRegistration,busy,onStatusChange,showResources}){
+ const [badgeReplay,setBadgeReplay]=useState(0);
+ const {a,at}=item;
+ const replayBadges=()=>{
+  if(a.patient_badge_mask)setBadgeReplay(++nextAppointmentBadgeReplay);
+ };
+ const openRecord=()=>a.patient_id?openPatient(a.patient_id):openRegistration(a.registration_id);
+ return <article className="rd-appointment-row" onClick={event=>{
+  if(!event.target.closest('a, .rd-status-dropdown'))openRecord();
+ }} onPointerEnter={event=>{if(event.pointerType==='mouse')replayBadges()}}
+  onFocus={event=>{if(!event.currentTarget.contains(event.relatedTarget))replayBadges()}}>
+  <div className="rd-appointment-time"><strong>{appointmentClock.format(at)}</strong>
+   <small>{Math.round((Date.parse(a.end_time)-at.getTime())/60000)} min</small>
+   {!['Day','List'].includes(view)&&<small>{appointmentDateLabel.format(at)}</small>}
+  </div>
+  <div className="rd-appointment-patient">
+   <div className="rd-appointment-identity">
+    <button type="button" className="rd-appointment-patient-link" aria-label={(a.patient_id?'Open patient dashboard for ':'Review temporary patient ')+a.patient_name}><strong className="patient-name-with-badges">{displayLabel(a.patient_name)}<PatientBadges mask={a.patient_badge_mask} replay={badgeReplay}/></strong></button>
+    <span className="rd-directory-id">{a.patient_uhid}</span>
+   </div>
+   <div className="rd-appointment-second"><span>{a.reason||'Consultation'}</span>{a.patient_phone&&<a href={'tel:'+a.patient_phone} aria-label={'Call '+a.patient_name}><Phone size={12} aria-hidden="true"/> {a.patient_phone}</a>}</div>
+  </div>
+  <div className="rd-appointment-doctor"><strong>{displayLabel(a.doctor_name)}</strong>{showResources&&a.resource_name&&<small>{displayLabel(a.resource_name)}</small>}</div>
+  <div className="rd-appointment-action"><AppointmentStatusMenu patientName={a.patient_name} needsUhid={!a.patient_id} value={normalizedStatus(a.status)} disabled={busy} onChange={onStatusChange}/></div>
+ </article>;
 }
-function AppointmentCalendar({view,appointments,doctors,eid,post,busy,openPatient,showResources,timeoff=[]}){
- const [cursor,setCursor]=useState(()=>new Date()),[doctor,setDoctor]=useState('all'),[statusFilter,setStatusFilter]=useState('all'),[appointmentQuery,setAppointmentQuery]=useState('');
- const [selected,setSelected]=useState(null),[form,setForm]=useState(null),[dragId,setDragId]=useState(null);
- const startDay=d=>new Date(d.getFullYear(),d.getMonth(),d.getDate());
- const start=startDay(cursor);
- if(view==='Week')start.setDate(start.getDate()-(start.getDay()+6)%7);
- if(view==='Month')start.setDate(1);
- const end=new Date(start);
- if(view==='Week')end.setDate(end.getDate()+7);else if(view==='Month')end.setMonth(end.getMonth()+1);else if(view==='List'){end.setFullYear(end.getFullYear()+10);start.setFullYear(start.getFullYear()-10)}else end.setDate(end.getDate()+1);
- const change=(delta)=>{const d=new Date(cursor);if(view==='Month')d.setMonth(d.getMonth()+delta);else d.setDate(d.getDate()+delta*(view==='Week'?7:1));setCursor(d)};
- const filteredEvents=appointments.filter(a=>{
-  const dt=new Date(a.start_time);
-  return dt>=start&&dt<end&&(doctor==='all'||String(a.doctor_id)===doctor)&&(!appointmentQuery.trim()||[a.patient_name,a.patient_uhid].some(v=>String(v||'').toLocaleLowerCase().includes(appointmentQuery.trim().toLocaleLowerCase())))&&(statusFilter==='all'||normalizedStatus(a.status)===statusFilter||(statusFilter==='reschedule'&&!!a.was_rescheduled));
+
+function AppointmentCalendar({view,cache,appointments,doctors,eid,post,busy,openPatient,openRegistration,showResources,timeoff=[]}){
+ const [cursor,setCursor]=useState(appointmentTodayCursor),[doctor,setDoctor]=useState('all'),[statusFilter,setStatusFilter]=useState('all'),[appointmentQuery,setAppointmentQuery]=useState('');
+ const [selected,setSelected]=useState(null),[form,setForm]=useState(null);
+ useEffect(()=>{if(view==='List')setCursor(appointmentTodayCursor())},[view]);
+ const dayKey=cursor.toISOString().slice(0,10);
+ const startDate=new Date(cursor);
+ if(view==='Week')startDate.setUTCDate(startDate.getUTCDate()-(startDate.getUTCDay()+6)%7);
+ if(view==='Month')startDate.setUTCDate(1);
+ const endDate=new Date(startDate);
+ if(view==='Month')endDate.setUTCMonth(endDate.getUTCMonth()+1);
+ else endDate.setUTCDate(endDate.getUTCDate()+(view==='Week'?7:1));
+ const start=new Date(startDate.getTime()-istOffset),end=new Date(endDate.getTime()-istOffset);
+ const change=delta=>{
+  const day=new Date(cursor);
+  if(view==='Month'){
+   const selectedDay=day.getUTCDate();
+   day.setUTCDate(1);day.setUTCMonth(day.getUTCMonth()+delta);
+   const last=new Date(Date.UTC(day.getUTCFullYear(),day.getUTCMonth()+1,0)).getUTCDate();
+   day.setUTCDate(Math.min(selectedDay,last));
+  }else day.setUTCDate(day.getUTCDate()+delta*(view==='Week'?7:1));
+  setCursor(day);
+ };
+ const term=appointmentQuery.trim().toLocaleLowerCase();
+ const matchingAppointments=appointments.filter(a=>{
+  const date=new Date(a.start_time);
+  return (view==='Day'?new Date(a.end_time)>start:date>=start)&&date<end&&(doctor==='all'||String(a.doctor_id)===doctor)&&
+   (!term||[a.patient_name,a.patient_uhid,a.patient_temp_id].some(value=>String(value||'').toLocaleLowerCase().includes(term)));
  });
+ const filteredEvents=matchingAppointments.filter(a=>statusFilter==='all'||normalizedStatus(a.status)===statusFilter||(statusFilter==='reschedule'&&a.was_rescheduled));
  const blocks=timeoff.filter(t=>(doctor==='all'||String(t.doctor_id)===doctor)&&new Date(t.start_time)<end&&new Date(t.end_time)>start).flatMap(t=>{
-  const out=[];let day=startDay(new Date(Math.max(new Date(t.start_time).getTime(),start.getTime())));
-  while(day<end&&day<new Date(t.end_time)&&out.length<40){const dayEnd=new Date(day);dayEnd.setDate(dayEnd.getDate()+1);out.push({kind:'block',id:`b-${t.id}-${day.toISOString()}`,at:new Date(Math.max(day.getTime(),new Date(t.start_time).getTime())),end:new Date(Math.min(dayEnd.getTime(),new Date(t.end_time).getTime())),block:t});day=dayEnd}return out;
+  const out=[];
+  const first=Math.max(Date.parse(t.start_time),start.getTime());
+  const last=Math.min(Date.parse(t.end_time),end.getTime());
+  for(let day=Math.floor((first+istOffset)/appointmentDayMs)*appointmentDayMs-istOffset;day<last;day+=appointmentDayMs){
+   out.push({kind:'block',id:'b-'+t.id+'-'+day,at:new Date(Math.max(day,first)),end:new Date(Math.min(day+appointmentDayMs,last)),block:t});
+  }
+  return out;
  });
  const visibleBlocks=appointmentQuery.trim()?[]:blocks;
  const items=[...(statusFilter==='all'||statusFilter==='blocked'?visibleBlocks:[]),...(statusFilter==='blocked'?[]:filteredEvents.map(a=>({kind:'appointment',id:`a-${a.id}`,at:new Date(a.start_time),a})))].sort((x,y)=>x.at-y.at||String(x.id).localeCompare(String(y.id)));
- const total=appointments.filter(a=>new Date(a.start_time)>=start&&new Date(a.start_time)<end&&(doctor==='all'||String(a.doctor_id)===doctor));
- const counts=appointmentStatusOptions.filter(o=>o.value!=='reschedule').map(o=>({...o,count:total.filter(a=>normalizedStatus(a.status)===o.value).length}));
- const allFilterOptions=[{value:'all',label:'All',color:'all',count:total.length+blocks.length},...counts,{value:'reschedule',label:'Reschedule',color:'reschedule',count:total.filter(a=>!!a.was_rescheduled).length},{value:'blocked',label:'Blocked',color:'blocked',count:blocks.length}];
- const beginReschedule=(a,timeOverride)=>{const old=new Date(a.start_time);const duration=Math.max(5,Math.round((new Date(a.end_time)-old)/60000));setSelected(a);setForm({doctor_id:String(a.doctor_id),start_time:timeOverride||localDateTimeValue(a.start_time),duration:String(duration),reason:''})};
- const handleStatus=(a,v)=>{if(v==='reschedule'){beginReschedule(a);return}if(v!==a.status)void post(`/entities/${eid}/appointments/${a.id}/status`,{status:v},'PATCH')};
- const submitReschedule=async e=>{e.preventDefault();if(!selected||!form)return;const startDate=new Date(form.start_time);if(!Number.isFinite(startDate.getTime()))return;const en=new Date(startDate.getTime()+Number(form.duration)*60000);const result=await post(`/entities/${eid}/appointments/${selected.id}/reschedule`,{doctor_id:Number(form.doctor_id),start_time:startDate.toISOString(),end_time:en.toISOString(),reason:form.reason.trim()});if(result){setSelected(null);setForm(null)}};
- const showDrop=dragId!==null&&view==='Day';
- const dropAt=(hour,min)=>{const a=appointments.find(x=>String(x.id)===String(dragId));if(!a)return;const d=new Date(cursor);d.setHours(hour,min,0,0);beginReschedule(a,localDateTimeValue(d));setDragId(null)};
+ const counts=appointmentStatusOptions.map(option=>({...option,count:matchingAppointments.filter(a=>option.value==='reschedule'?a.was_rescheduled:normalizedStatus(a.status)===option.value).length}));
+ const allFilterOptions=[{value:'all',label:'All',count:matchingAppointments.length+visibleBlocks.length},...counts,{value:'blocked',label:'Time Off',count:visibleBlocks.length}];
+ const [rescheduleError,setRescheduleError]=useState('');
+ const beginReschedule=(appointment,newTime)=>{
+  setRescheduleError('');
+  const duration=Math.max(5,Math.round((Date.parse(appointment.end_time)-Date.parse(appointment.start_time))/60000));
+  setSelected(appointment);setForm({doctor_id:String(appointment.doctor_id),start_time:appointmentInputValue(newTime instanceof Date?newTime.toISOString():appointment.start_time),duration:String(duration),reason:''});
+ };
+ const handleStatus=async(appointment,status)=>{
+  if(status==='reschedule'){beginReschedule(appointment);return}
+  if(status===appointment.status&&(status!=='checked_in'||appointment.patient_id))return;
+  const needsUhid=status==='checked_in'&&!appointment.patient_id;
+  const result=await post('/entities/'+eid+'/appointments/'+appointment.id+'/status',{status},'PATCH',undefined,needsUhid?response=>{
+   if(!response.patient_id||!response.uhid||response.uhid===appointment.patient_temp_id||response.uhid===appointment.patient_uhid){
+    throw new Error('Check-in did not return a UHID. Update and restart the RDICM backend, then choose Check In again.');
+   }
+  }:undefined);
+  if(result&&status==='checked_in'&&statusFilter!=='all'&&statusFilter!=='checked_in')setStatusFilter('all');
+ };
+ const submitReschedule=async e=>{e.preventDefault();if(!selected||!form)return;setRescheduleError('');const startDate=new Date(form.start_time+'+05:30');if(!Number.isFinite(startDate.getTime()))return;const en=new Date(startDate.getTime()+Number(form.duration)*60000);const result=await post(`/entities/${eid}/appointments/${selected.id}/reschedule`,{doctor_id:Number(form.doctor_id),start_time:startDate.toISOString(),end_time:en.toISOString(),reason:form.reason.trim()},'POST',setRescheduleError);if(result){setSelected(null);setForm(null)}};
+ const timelineDoctors=[...doctors];
+ if(view==='Day'){
+  for(const appointment of matchingAppointments){
+   if(!timelineDoctors.some(item=>item.id===appointment.doctor_id))timelineDoctors.push({id:appointment.doctor_id,name:appointment.doctor_name});
+  }
+ }
+ const schedules=Object.fromEntries(timelineDoctors.map(item=>{
+  const rule=(cache['doctor-booking-rules']||[]).find(record=>record.doctor_id===item.id);
+  return [item.id,{enforced:rule?.enforce_slots,allowMultiple:rule?.allow_multiple_appointments,windows:scheduledOpeningHours(cache,item.id,dayKey)}];
+ }));
+ const renderTimelineAppointment=item=>{
+  const appointment=item.a,status=normalizedStatus(appointment.status);
+  const colour=appointmentStatusOptions.find(option=>option.value===status)?.color||'scheduled';
+  return <div className={'rd-day-card rd-status-'+colour}>
+   <div className="rd-day-patient">
+    <strong className="patient-name-with-badges">{displayLabel(appointment.patient_name)}<PatientBadges mask={appointment.patient_badge_mask}/></strong>
+    <small title={appointment.reason||'Consultation'}>{appointmentClock.format(new Date(appointment.start_time))} – {appointmentClock.format(new Date(appointment.end_time))} · {appointment.reason||'Consultation'}</small>
+   </div>
+   <div className="rd-day-status"><AppointmentStatusMenu patientName={appointment.patient_name} needsUhid={!appointment.patient_id} value={status} disabled={busy} onChange={value=>handleStatus(appointment,value)}/></div>
+  </div>;
+ };
  return <div className="rd-appointment-workspace">
-  <div className="rd-calendar-top"><div className="calendar-pager"><button type="button" className="outline" onClick={()=>change(-1)} aria-label="Previous date">‹</button><label className="rd-calendar-date-jump" title="Choose a date"><CalendarDays size={17}/><strong>{cursor.toLocaleDateString('en-IN',{day:'numeric',month:'long',year:'numeric'})}</strong><input type="date" aria-label="Jump to appointment date" onClick={e=>{try{e.currentTarget.showPicker?.()}catch{/* Native date input remains available. */}}} value={`${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,'0')}-${String(cursor.getDate()).padStart(2,'0')}`} onChange={e=>{if(e.target.value){const [y,m,d]=e.target.value.split('-').map(Number);setCursor(new Date(y,m-1,d))}}}/></label><button type="button" className="outline" onClick={()=>change(1)} aria-label="Next date">›</button><button type="button" className="outline" onClick={()=>setCursor(new Date())}>Today</button></div><div className="rd-calendar-right-controls"><label className="rd-calendar-doctor">Doctor<select value={doctor} onChange={e=>setDoctor(e.target.value)} aria-label="Select doctor"><option value="all">All Doctors</option>{doctors.map(d=><option key={d.id} value={String(d.id)}>{displayLabel(d.name)}</option>)}</select></label><label className="rd-calendar-appointment-search"><Search size={16}/><input type="search" placeholder="Search by UHID or Patient Name" aria-label="Search appointments by UHID or patient name" value={appointmentQuery} onChange={e=>setAppointmentQuery(e.target.value)}/></label></div></div>
-  <div className="rd-calendar-caption"><span>{doctor==='all'?'All Doctors':doctors.find(d=>String(d.id)===doctor)?.name||'Doctor'} · {view} · Sorted by time</span><span>{items.length} entries</span></div>
-  {showDrop&&<div className="rd-time-drop-zone"><strong>Drop an appointment onto a new time</strong><div className="rd-drop-times">{Array.from({length:49},(_,i)=>{const h=8+Math.floor(i/4),m=(i%4)*15;return <button type="button" key={i} className="rd-drop-time" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();dropAt(h,m)}} onClick={()=>dropAt(h,m)}>{String(h).padStart(2,'0')}:{String(m).padStart(2,'0')}</button>})}</div><button className="outline" onClick={()=>setDragId(null)}>Cancel Drag</button></div>}
-  <div className="rd-appointment-rows">{items.map(item=>item.kind==='block'?<div key={item.id} className="rd-appointment-block"><div className="rd-appointment-first"><strong>◩ {displayLabel(doctors.find(d=>d.id===item.block.doctor_id)?.name||'Doctor')}</strong><span className="rd-status-tag rd-status-blocked">Blocked</span></div><div className="rd-appointment-second"><span>{item.at.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})} – {item.end.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</span><span>· {item.block.reason||'Reason not recorded'}</span></div></div>:<div key={item.id} className="rd-appointment-row" role={item.a.patient_id?'link':undefined} tabIndex={item.a.patient_id?0:undefined} aria-label={item.a.patient_id?'Open patient dashboard for '+item.a.patient_name:undefined} onClick={e=>{if(!e.target.closest('button,a,input,select,textarea,[role=option]')&&item.a.patient_id)openPatient(item.a.patient_id)}} onKeyDown={e=>{if((e.key==='Enter'||e.key===' ')&&e.target===e.currentTarget&&item.a.patient_id){e.preventDefault();openPatient(item.a.patient_id)}}} draggable={view==='Day'} onDragStart={e=>{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(item.a.id));setDragId(item.a.id)}} onDragEnd={()=>setDragId(null)}>
-    <div className="rd-appointment-first"><div className="rd-appointment-person" role="button" tabIndex={0} onClick={()=>item.a.patient_id&&openPatient(item.a.patient_id)} onKeyDown={e=>{if(e.key==='Enter'&&item.a.patient_id)openPatient(item.a.patient_id)}}><strong>{displayLabel(item.a.patient_name)}</strong><span>{item.a.patient_uhid||'Temporary ID'}{appointmentAge(item.a.patient_dob)!==null?` · ${appointmentAge(item.a.patient_dob)} yrs`:''}</span></div><div onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}><AppointmentStatusMenu patientName={item.a.patient_name} value={normalizedStatus(item.a.status)} disabled={busy} onChange={v=>handleStatus(item.a,v)}/></div></div>
-    <div className="rd-appointment-second">{item.a.patient_phone&&<a href={`tel:${item.a.patient_phone}`} onClick={e=>e.stopPropagation()} aria-label={`Call ${item.a.patient_name}`}><Phone size={13}/> {item.a.patient_phone}</a>}<span><UserRound size={13}/> {displayLabel(item.a.doctor_name)}</span><span><Stethoscope size={13}/> {item.a.reason||'Consultation'}</span><span><CalendarDays size={13}/> {item.at.toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'})}</span><span><Clock3 size={13}/> {item.at.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})} ({Math.round((new Date(item.a.end_time)-item.at)/60000)} min)</span></div>
-   </div>)}{!items.length&&<Empty text="No matching appointments or doctor blocks for this period."/>}</div>
-  <div className="rd-calendar-bottom-actions"><span className="rd-calendar-result-count">{items.length} {items.length===1?'entry':'entries'}</span><CompactStatusFilter options={allFilterOptions} value={statusFilter} onChange={setStatusFilter}/></div>
-  <Drawer open={!!selected} title="Reschedule Appointment" onClose={()=>{setSelected(null);setForm(null)}}>{selected&&form&&<Card><div className="rd-reschedule-summary"><strong>{selected.patient_name} · {selected.patient_uhid||'Temporary registration'}</strong><small>Previously: {new Date(selected.start_time).toLocaleString('en-IN')} · {selected.doctor_name}</small></div><form className="form-grid" onSubmit={submitReschedule}><Field label="New doctor"><select required value={form.doctor_id} onChange={e=>setForm(p=>({...p,doctor_id:e.target.value}))}>{doctors.filter(d=>d.active||String(d.id)===form.doctor_id).map(d=><option key={d.id} value={d.id}>{displayLabel(d.name)}</option>)}</select></Field><Field label="New date and start time"><input required type="datetime-local" value={form.start_time} onChange={e=>setForm(p=>({...p,start_time:e.target.value}))}/></Field><Field label="Duration (minutes)"><input type="number" required min="5" max="480" step="5" value={form.duration} onChange={e=>setForm(p=>({...p,duration:e.target.value}))}/></Field><Field label="Reason for rescheduling (required)"><textarea required minLength={3} maxLength={1000} rows={3} value={form.reason} onChange={e=>setForm(p=>({...p,reason:e.target.value}))} placeholder="Enter reason for changing the appointment"/></Field><div className="rd-form-actions"><button type="button" className="outline" onClick={()=>{setSelected(null);setForm(null)}}>Cancel</button><button className="primary" disabled={busy||form.reason.trim().length<3}>Confirm Reschedule</button></div></form><p className="helper">Original doctor/time, new doctor/time, reason and editor are stored for MIS reporting.</p></Card>}</Drawer>
+  <div className="rd-calendar-top"><div className="calendar-pager"><button type="button" className="outline" onClick={()=>change(-1)} aria-label="Previous date">‹</button><label className="rd-calendar-date-jump" title="Choose a date"><CalendarDays size={17}/><strong>{cursor.toLocaleDateString('en-IN',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'})}</strong><input type="date" aria-label="Jump to appointment date" onClick={e=>{try{e.currentTarget.showPicker?.()}catch{/* Native date input remains available. */}}} value={dayKey} onChange={event=>{if(event.target.value)setCursor(new Date(event.target.value+'T00:00:00Z'))}}/></label><button type="button" className="outline" onClick={()=>change(1)} aria-label="Next date">›</button><button type="button" className="outline" onClick={()=>setCursor(appointmentTodayCursor())}>Today</button></div><div className="rd-calendar-right-controls"><label className="rd-calendar-doctor">Doctor<select value={doctor} onChange={e=>setDoctor(e.target.value)} aria-label="Select doctor"><option value="all">All Doctors</option>{doctors.map(d=><option key={d.id} value={String(d.id)}>{displayLabel(d.name)}</option>)}</select></label><label className="rd-calendar-appointment-search"><Search size={16}/><input type="search" placeholder="Search patient name, UHID or Temp ID" aria-label="Search appointments by name, UHID or Temp ID" value={appointmentQuery} onChange={e=>setAppointmentQuery(e.target.value)}/></label></div></div>
+  <div className="rd-calendar-filters" aria-label="Filter appointments by status">
+   {allFilterOptions.map(option=><button type="button" key={option.value} aria-pressed={statusFilter===option.value} onClick={()=>setStatusFilter(option.value)}>{option.label} <strong>{option.count}</strong></button>)}
+  </div>
+  {view==='Day'?<AppointmentDayTimeline doctors={timelineDoctors} {...{doctor,items,appointments,timeoff,schedules,busy}}
+   chooseDoctor={setDoctor} dayStart={start} onReschedule={beginReschedule} renderAppointment={renderTimelineAppointment}
+   onOpenPatient={appointment=>appointment.patient_id?openPatient(appointment.patient_id):openRegistration(appointment.registration_id)}/>:
+  <div className="rd-appointment-rows">{items.map(item=>{
+   if(item.kind!=='block')return <AppointmentRow key={item.id} {...{item,view,openPatient,openRegistration,showResources,busy}} onStatusChange={value=>handleStatus(item.a,value)}/>;
+   const clock=date=>appointmentClock.format(date);
+   return <article key={item.id} className="rd-appointment-block">
+    <div className="rd-appointment-time"><strong>{clock(item.at)}</strong>{view!=='List'&&<small>{appointmentDateLabel.format(item.at)}</small>}</div>
+    <div className="rd-appointment-patient"><strong>Doctor time off</strong><div className="rd-appointment-second">{clock(item.at)} – {clock(item.end)}{item.block.reason&&' · '+item.block.reason}</div></div>
+    <div className="rd-appointment-doctor"><strong>{displayLabel(doctors.find(d=>d.id===item.block.doctor_id)?.name||'Doctor')}</strong></div>
+    <div className="rd-appointment-action"><span className="rd-status-tag rd-status-blocked">Blocked</span></div>
+   </article>;
+  })}{!items.length&&<Empty text="No matching appointments or doctor blocks for this period."/>}</div>}
+  <Drawer open={!!selected} title="Reschedule Appointment" onClose={()=>{setSelected(null);setForm(null)}}>{selected&&form&&<Card><div className="rd-reschedule-summary"><strong>{selected.patient_name} · {selected.patient_uhid||'Temporary registration'}</strong><small>Previously: {new Date(selected.start_time).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} · {selected.doctor_name}</small></div><form className="form-grid" onSubmit={submitReschedule} onChange={()=>setRescheduleError('')}>{rescheduleError&&<p className="alert danger" role="alert">{rescheduleError}</p>}<Field label="New doctor"><select required value={form.doctor_id} onChange={e=>setForm(p=>({...p,doctor_id:e.target.value}))}>{doctors.filter(d=>d.active||String(d.id)===form.doctor_id).map(d=><option key={d.id} value={d.id}>{displayLabel(d.name)}</option>)}</select></Field><Field label="New date and start time (IST)"><input required type="datetime-local" value={form.start_time} onChange={e=>setForm(p=>({...p,start_time:e.target.value}))}/></Field><Field label="Duration (minutes)"><input type="number" required min="5" max="480" step="5" value={form.duration} onChange={e=>setForm(p=>({...p,duration:e.target.value}))}/></Field><Field label="Reason for rescheduling (required)"><textarea required minLength={3} maxLength={1000} rows={3} value={form.reason} onChange={e=>setForm(p=>({...p,reason:e.target.value}))} placeholder="Enter reason for changing the appointment"/></Field><div className="rd-form-actions"><button type="button" className="outline" onClick={()=>{setSelected(null);setForm(null)}}>Cancel</button><button className="primary" disabled={busy||form.reason.trim().length<3}>Confirm Reschedule</button></div></form><p className="helper">Original doctor/time, new doctor/time, reason and editor are stored for MIS reporting.</p></Card>}</Drawer>
  </div>
 }
 function Estimates({cache,eid,post,busy,patientId:scopedPatientId}){const [createOpen,setCreateOpen]=useState(false);
@@ -448,8 +917,8 @@ function Estimates({cache,eid,post,busy,patientId:scopedPatientId}){const [creat
  const visitIds=new Set(visits.map(v=>v.id));
  const treatments=(cache.treatments||[]).filter(t=>visitIds.has(t.visit_id));
  const estimates=cache.estimates||[];
- const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Estimate</NewAction></div><Drawer open={createOpen} title="New Estimate" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create treatment estimate"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();const r=await saveAndClose(`/entities/${eid}/estimates`,{patient_id:Number(patientId),treatment_ids:selected});if(r)setSelected([])}}>{!scopedPatientId&&<Field label="Patient"><select required value={patientId} onChange={e=>{setPatientId(e.target.value);setSelected([])}}><PatientOptions patients={cache.patients||[]}/></select></Field>}<div className="estimate-choices">{treatments.map(t=><label key={t.id} className="estimate-option"><input type="checkbox" checked={selected.includes(t.id)} onChange={e=>setSelected(p=>e.target.checked?[...p,t.id]:p.filter(x=>x!==t.id))}/><span><b>{t.description}</b><small>{t.visit_no} · Tooth {t.tooth||'—'}</small></span><strong>{rupees(t.amount_paise)}</strong></label>)}{!treatments.length&&<Empty text="Select a patient with saved treatment plan items."/>}</div><div className="estimate-total"><b>Estimate total</b><b>{rupees(treatments.filter(t=>selected.includes(t.id)).reduce((a,t)=>a+t.amount_paise,0))}</b></div><button className="primary" disabled={busy||!selected.length}><FileText size={17}/> Create draft estimate</button><p className="helper">Choose selected treatment lines for partial invoicing. Discounts, taxes, and verified digital acceptance remain out of scope for this development build.</p></form></Card></Drawer><Card><Heading title="Estimate approval & conversion"/><div className="scroll-list">{estimates.map(e=><div className="estimate-record" key={e.id}><div className="entity-row"><span className="entity-emblem"><FileText size={18}/></span><div><b>{e.estimate_no} · {e.patient_name}</b><small>{e.items?.length||0} procedures · {rupees(e.total_paise)}</small></div><span className="pill">{e.status}</span></div><div className="estimate-buttons">{e.status==='draft'&&<button className="outline" disabled={busy} onClick={()=>post(`/entities/${eid}/estimates/${e.id}/approve`,{})}>Approve</button>}{e.status==='approved'&&<button className="outline" disabled={busy||e.invoiced_paise>0} onClick={()=>post(`/entities/${eid}/estimates/${e.id}/invoice`,{})}>Invoice all (unbilled only)</button>}{e.status!=='draft'&&<PartialInvoice eid={eid} estimate={e} busy={busy} post={post}/>}</div></div>)}{!estimates.length&&<Empty text="No estimates yet."/>}</div></Card></>
+ const saveEntry=async(...args)=>{const result=await post(...args);if(result){setPatientId(String(scopedPatientId||''))}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Estimate</NewAction></div><Drawer repeatEntry open={createOpen} title="New Estimate" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create treatment estimate"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();const r=await saveEntry(`/entities/${eid}/estimates`,{patient_id:Number(patientId),treatment_ids:selected});if(r)setSelected([])}}>{!scopedPatientId&&<Field label="Patient"><select required value={patientId} onChange={e=>{setPatientId(e.target.value);setSelected([])}}><PatientOptions patients={cache.patients||[]}/></select></Field>}<div className="estimate-choices">{treatments.map(t=><label key={t.id} className="estimate-option"><input type="checkbox" checked={selected.includes(t.id)} onChange={e=>setSelected(p=>e.target.checked?[...p,t.id]:p.filter(x=>x!==t.id))}/><span><b>{t.description}</b><small>{t.visit_no} · Tooth {t.tooth||'—'}</small></span><strong>{rupees(t.amount_paise)}</strong></label>)}{!treatments.length&&<Empty text="Select a patient with saved treatment plan items."/>}</div><div className="estimate-total"><b>Estimate total</b><b>{rupees(treatments.filter(t=>selected.includes(t.id)).reduce((a,t)=>a+t.amount_paise,0))}</b></div><button className="primary" disabled={busy||!selected.length}><FileText size={17}/> Create draft estimate</button><p className="helper">Choose selected treatment lines for partial invoicing. Discounts, taxes, and verified digital acceptance remain out of scope for this development build.</p></form></Card></Drawer><Card><Heading title="Estimate approval & conversion"/><div className="scroll-list">{estimates.map(e=><div className="estimate-record" key={e.id}><div className="entity-row"><span className="entity-emblem"><FileText size={18}/></span><div><b>{e.estimate_no} · {e.patient_name}</b><small>{e.items?.length||0} procedures · {rupees(e.total_paise)}</small></div><span className="pill">{e.status}</span></div><div className="estimate-buttons">{e.status==='draft'&&<button className="outline" disabled={busy} onClick={()=>post(`/entities/${eid}/estimates/${e.id}/approve`,{})}>Approve</button>}{e.status==='approved'&&<button className="outline" disabled={busy||e.invoiced_paise>0} onClick={()=>post(`/entities/${eid}/estimates/${e.id}/invoice`,{})}>Invoice all (unbilled only)</button>}{e.status!=='draft'&&<PartialInvoice eid={eid} estimate={e} busy={busy} post={post}/>}</div></div>)}{!estimates.length&&<Empty text="No estimates yet."/>}</div></Card></>
 }
 
 
@@ -479,8 +948,8 @@ function TreatmentSessions({cache,eid,post,busy,patientId}) {
  const visits=(cache.visits||[]).filter(v=>v.patient_id===Number(patient));const tids=new Set(visits.map(v=>v.id));
  const treatments=(cache.treatments||[]).filter(t=>tids.has(t.visit_id));const chosen=treatments.find(t=>t.id===Number(f.treatment_id));
  const sessions=(cache['treatment-sessions']||[]).filter(x=>!patient||treatments.some(t=>t.id===x.treatment_id));
- const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Session</NewAction></div><Drawer open={createOpen} title="New Treatment Session" onClose={()=>setCreateOpen(false)}><Card><Heading title="Record treatment session"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();const r=await saveAndClose(`/entities/${eid}/treatment-sessions`,{...f,treatment_id:Number(f.treatment_id),visit_id:Number(f.visit_id),performed_by:Number(f.performed_by),performed_at:new Date(f.performed_at).toISOString()});if(r)setF(x=>({...x,procedure_notes:'',progress:'in_progress'}))}}>{!patientId&&<Field label="Patient"><select required value={patient} onChange={e=>{setPatient(e.target.value);setF(x=>({...x,treatment_id:'',visit_id:''}))}}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Planned treatment"><select required value={f.treatment_id} onChange={e=>setF({...f,treatment_id:e.target.value})}><option value="">Select procedure</option>{treatments.map(t=><option value={t.id} key={t.id}>{t.description} · Tooth {t.tooth||'—'} · {t.status}</option>)}</select></Field><Field label="Session visit"><select required value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">Choose visit</option>{visits.map(v=><option value={v.id} key={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Treatment performed by"><select required value={f.performed_by} onChange={e=>setF({...f,performed_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Performed at"><input type="datetime-local" required value={f.performed_at} onChange={e=>setF({...f,performed_at:e.target.value})}/></Field><Field label="Treatment progress"><select value={f.progress} onChange={e=>setF({...f,progress:e.target.value})}><option value="in_progress">In progress</option><option value="completed">Completed</option></select></Field><Field label="Procedure notes"><textarea required rows="4" value={f.procedure_notes} onChange={e=>setF({...f,procedure_notes:e.target.value})}/></Field>{chosen?.status==='completed'&&<p className="helper">Completed procedures cannot accept another session.</p>}<button className="primary" disabled={busy||!chosen||chosen.status==='completed'}>Save treatment session</button></form></Card></Drawer><Card><Heading title="Session history"/>{sessions.map(s=><div className="entity-row" key={s.id}><span className="entity-emblem"><Stethoscope size={20}/></span><div><b>{s.treatment_name} · {s.progress.replace('_',' ')}</b><small>{s.performed_by_name} · {new Date(s.performed_at).toLocaleString('en-IN')}</small><small>{s.procedure_notes}</small></div></div>)}{!sessions.length&&<Empty text="No recorded treatment sessions."/>}</Card></>
+ const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({treatment_id:'',visit_id:'',performed_by:'',performed_at:nowlocal(),procedure_notes:'',progress:'in_progress'});if(!patientId)setPatient('')}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Session</NewAction></div><Drawer repeatEntry open={createOpen} title="New Treatment Session" onClose={()=>setCreateOpen(false)}><Card><Heading title="Record treatment session"/><form className="form-grid" onSubmit={async e=>{e.preventDefault();const r=await saveEntry(`/entities/${eid}/treatment-sessions`,{...f,treatment_id:Number(f.treatment_id),visit_id:Number(f.visit_id),performed_by:Number(f.performed_by),performed_at:new Date(f.performed_at).toISOString()});if(r)setF(x=>({...x,procedure_notes:'',progress:'in_progress'}))}}>{!patientId&&<Field label="Patient"><select required value={patient} onChange={e=>{setPatient(e.target.value);setF(x=>({...x,treatment_id:'',visit_id:''}))}}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Planned treatment"><select required value={f.treatment_id} onChange={e=>setF({...f,treatment_id:e.target.value})}><option value="">Select procedure</option>{treatments.map(t=><option value={t.id} key={t.id}>{t.description} · Tooth {t.tooth||'—'} · {t.status}</option>)}</select></Field><Field label="Session visit"><select required value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">Choose visit</option>{visits.map(v=><option value={v.id} key={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Treatment performed by"><select required value={f.performed_by} onChange={e=>setF({...f,performed_by:e.target.value})}><DoctorOptions doctors={cache.doctors||[]}/></select></Field><Field label="Performed at"><input type="datetime-local" required value={f.performed_at} onChange={e=>setF({...f,performed_at:e.target.value})}/></Field><Field label="Treatment progress"><select value={f.progress} onChange={e=>setF({...f,progress:e.target.value})}><option value="in_progress">In progress</option><option value="completed">Completed</option></select></Field><Field label="Procedure notes"><textarea required rows="4" value={f.procedure_notes} onChange={e=>setF({...f,procedure_notes:e.target.value})}/></Field>{chosen?.status==='completed'&&<p className="helper">Completed procedures cannot accept another session.</p>}<button className="primary" disabled={busy||!chosen||chosen.status==='completed'}>Save treatment session</button></form></Card></Drawer><Card><Heading title="Session history"/>{sessions.map(s=><div className="entity-row" key={s.id}><span className="entity-emblem"><Stethoscope size={20}/></span><div><b>{s.treatment_name} · {s.progress.replace('_',' ')}</b><small>{s.performed_by_name} · {new Date(s.performed_at).toLocaleString('en-IN')}</small><small>{s.procedure_notes}</small></div></div>)}{!sessions.length&&<Empty text="No recorded treatment sessions."/>}</Card></>
 }
 
 function DoctorIdentityLinks({entities,isSuper,api,post,busy}){
@@ -511,9 +980,9 @@ function StaffAccounts({eid,entities=[],api,post,busy}){
  const changeRole=async(x,role)=>{if(role===x.role)return;const ok=await confirmAction(`Change ${x.username}'s role in this entity to ${ROLE_LABELS[role]}? All their current sessions will be revoked.`);if(!ok)return;const r=await post(`/entities/${eid}/staff-accounts/${x.id}/role`,{role},'PATCH');if(r)reload()};
  const removeAccess=async x=>{const ok=await confirmAction(`Remove ${x.username}'s access ONLY to this entity? Other entity memberships remain active, but their current sessions will be revoked.`,true);if(!ok)return;const r=await post(`/entities/${eid}/staff-accounts/${x.id}/membership`,{},'DELETE');if(r)reload()};
  const changeGlobalStatus=async x=>{const reactivate=!x.active;const ok=await confirmAction(reactivate?`Reactivate ${x.username} globally? This restores access across ALL entities where they have memberships.`:`Deactivate ${x.username} globally across ALL entities and revoke all sessions?`,!reactivate);if(!ok)return;const r=await post(`/entities/${eid}/staff-accounts/${x.id}/${reactivate?'reactivate':'deactivate'}`,{},'PATCH');if(r)reload()};
- const create=async e=>{e.preventDefault();const targetId=Number(form.entityId);if(!entities.some(x=>Number(x.id)===targetId)){setErr('Choose an entity you are authorized to manage.');return}const r=await post(`/entities/${targetId}/staff-accounts`,{username:form.username,password:form.password,role:form.role});if(r){setCreateOpen(false);setForm({username:'',password:'',role:'reception',entityId:String(eid)});if(targetId===Number(eid))reload()}};
+ const create=async e=>{e.preventDefault();const targetId=Number(form.entityId);if(!entities.some(x=>Number(x.id)===targetId)){setErr('Choose an entity you are authorized to manage.');return}const r=await post(`/entities/${targetId}/staff-accounts`,{username:form.username,password:form.password,role:form.role});if(r){setForm({username:'',password:'',role:'reception',entityId:String(eid)});if(targetId===Number(eid))reload()}};
  return <><div className="patient-action-bar"><NewAction onClick={()=>{setErr('');setForm(f=>({...f,entityId:String(eid)}));setCreateOpen(true)}}>Add Staff</NewAction></div>
- <Drawer open={createOpen} title="Add Staff Account" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create Staff Login"/><p className="helper">Choose the entity, username, initial password and role. Each account receives access only to the selected entity.</p>
+ <Drawer repeatEntry open={createOpen} title="Add Staff Account" onClose={()=>setCreateOpen(false)}><Card><Heading title="Create Staff Login"/><p className="helper">Choose the entity, username, initial password and role. Each account receives access only to the selected entity.</p>
  <form className="form-grid staff-create-form" onSubmit={create}>
  <label className="staff-entity-selection">Entity<select required value={form.entityId} onChange={e=>setForm(f=>({...f,entityId:e.target.value}))}><option value="">Select Entity</option>{entities.map(ent=><option value={ent.id} key={ent.id}>{ent.name}</option>)}</select><small>Only entities you can administer may be selected.</small></label>
  <Field label="Username"><input required minLength={3} maxLength={60} autoComplete="off" value={form.username} onChange={e=>setForm(f=>({...f,username:sentenceCase(e.target.value)}))}/></Field>
@@ -521,7 +990,7 @@ function StaffAccounts({eid,entities=[],api,post,busy}){
  <Field label="Role"><select value={form.role} onChange={e=>setForm(f=>({...f,role:e.target.value}))}>{Object.entries(ROLE_LABELS).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select></Field>
  <div className="rd-form-actions"><button className="primary" disabled={busy||!form.entityId}>Create Staff Account</button></div></form></Card></Drawer>
  <Card><Heading title="Staff with access to this entity"/><p className="helper">Role changes and access removal revoke existing sessions. Removing access to this entity is different from globally deactivating an account.</p>{err&&<div className="alert danger" role="alert">{err}</div>}
- {staff.map(x=><div key={x.id} className="entity-row staff-access-row"><span className="entity-emblem"><Users size={18}/></span><div><b>{displayLabel(x.username)}</b><small>{x.active?'Active':'Globally Deactivated'}</small></div>
+ {staff.map(x=><div key={x.id} className="entity-row staff-access-row"><span className="entity-emblem"><Users size={18}/></span><div><b>{x.full_name||displayLabel(x.username)}</b><small>{x.full_name&&x.username+' · '}{x.active?'Active':'Globally Deactivated'}</small></div>
  <div className="staff-access-actions">{x.active===1&&<><select aria-label={'Role for '+x.username} value={x.role} disabled={busy||x.id===1} onChange={e=>changeRole(x,e.target.value)}>{Object.entries(ROLE_LABELS).map(([value,label])=><option value={value} key={value}>{label}</option>)}</select><button type="button" className="outline" disabled={busy||x.id===1} onClick={()=>removeAccess(x)}>Remove Entity Access</button></>}
  <button type="button" className="outline" disabled={busy||x.id===1} onClick={()=>changeGlobalStatus(x)}>{x.active?'Deactivate Globally':'Reactivate Globally'}</button></div></div>)}{!staff.length&&<Empty text="No accessible staff accounts."/>}</Card></>
 }
@@ -531,8 +1000,8 @@ function Consents({cache,eid,post,api,busy,patientId}) {
  const [records,setRecords]=useState([]),[err,setErr]=useState('');
  useEffect(()=>{if(!f.patient_id){setRecords([]);return}api(`/entities/${eid}/consents?patient_id=${f.patient_id}`).then(setRecords).catch(e=>setErr(e.message))},[api,eid,f.patient_id]);
  const visits=(cache.visits||[]).filter(x=>x.patient_id===Number(f.patient_id));
- const saveAndClose=async(...args)=>{const result=await post(...args);if(result)setCreateOpen(false);return result};
- return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Consent</NewAction></div><Drawer open={createOpen} title="New Consent Acknowledgment" onClose={()=>setCreateOpen(false)}><Card><Heading title="Record patient consent acknowledgment"/><p className="helper">This development register stores the wording, version, patient/guardian name and timestamp. It is not a legally verified e-signature or proof of identity.</p><form className="form-grid" onSubmit={async e=>{e.preventDefault();let r=await saveAndClose(`/entities/${eid}/consents`,{...f,patient_id:Number(f.patient_id),visit_id:Number(f.visit_id)||null,acknowledged_at:new Date(f.acknowledged_at).toISOString()});if(r){const list=await api(`/entities/${eid}/consents?patient_id=${f.patient_id}`);setRecords(list)}}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value,visit_id:''})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Visit (optional)"><select value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">General consent / no visit</option>{visits.map(v=><option key={v.id} value={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Procedure"><input required value={f.procedure_description} onChange={e=>setF({...f,procedure_description:e.target.value})}/></Field><Field label="Document version"><input required value={f.consent_version} onChange={e=>setF({...f,consent_version:e.target.value})}/></Field><Field label="Exact consent wording"><textarea required minLength={10} rows={5} value={f.consent_text} onChange={e=>setF({...f,consent_text:e.target.value})}/></Field><Field label="Acknowledged by (patient / guardian)"><input required value={f.acknowledged_by} onChange={e=>setF({...f,acknowledged_by:e.target.value})}/></Field><Field label="Acknowledgment date and time"><input required type="datetime-local" value={f.acknowledged_at} onChange={e=>setF({...f,acknowledged_at:e.target.value})}/></Field><button disabled={busy} className="primary">Save acknowledgment record</button></form></Card></Drawer><Card><Heading title="Consent history"/>{err&&<p className="helper">{err}</p>}{records.map(r=><div key={r.id} className="entity-row"><span className="entity-emblem"><ShieldCheck size={18}/></span><div><b>{r.procedure_description}</b><small>{r.consent_version} · {r.acknowledged_by} · {new Date(r.acknowledged_at).toLocaleString('en-IN')}</small><small>{r.consent_text}</small></div></div>)}{!records.length&&<Empty text="Select a patient to view consent history."/>}</Card></>
+ const saveEntry=async(...args)=>{const result=await post(...args);if(result){setF({patient_id:String(patientId||''),visit_id:'',procedure_description:'',consent_version:'v1',consent_text:'',acknowledged_by:'',acknowledged_at:nowlocal()})}return result};
+ return <><div className="patient-action-bar"><NewAction onClick={()=>setCreateOpen(true)}>New Consent</NewAction></div><Drawer repeatEntry open={createOpen} title="New Consent Acknowledgment" onClose={()=>setCreateOpen(false)}><Card><Heading title="Record patient consent acknowledgment"/><p className="helper">This development register stores the wording, version, patient/guardian name and timestamp. It is not a legally verified e-signature or proof of identity.</p><form className="form-grid" onSubmit={async e=>{e.preventDefault();let r=await saveEntry(`/entities/${eid}/consents`,{...f,patient_id:Number(f.patient_id),visit_id:Number(f.visit_id)||null,acknowledged_at:new Date(f.acknowledged_at).toISOString()});if(r&&patientId){try{setRecords(await api(`/entities/${eid}/consents?patient_id=${patientId}`))}catch(e){setErr(e.message)}}}}>{!patientId&&<Field label="Patient"><select required value={f.patient_id} onChange={e=>setF({...f,patient_id:e.target.value,visit_id:''})}><PatientOptions patients={cache.patients||[]}/></select></Field>}<Field label="Visit (optional)"><select value={f.visit_id} onChange={e=>setF({...f,visit_id:e.target.value})}><option value="">General consent / no visit</option>{visits.map(v=><option key={v.id} value={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Procedure"><input required value={f.procedure_description} onChange={e=>setF({...f,procedure_description:e.target.value})}/></Field><Field label="Document version"><input required value={f.consent_version} onChange={e=>setF({...f,consent_version:e.target.value})}/></Field><Field label="Exact consent wording"><textarea required minLength={10} rows={5} value={f.consent_text} onChange={e=>setF({...f,consent_text:e.target.value})}/></Field><Field label="Acknowledged by (patient / guardian)"><input required value={f.acknowledged_by} onChange={e=>setF({...f,acknowledged_by:e.target.value})}/></Field><Field label="Acknowledgment date and time"><input required type="datetime-local" value={f.acknowledged_at} onChange={e=>setF({...f,acknowledged_at:e.target.value})}/></Field><button disabled={busy} className="primary">Save acknowledgment record</button></form></Card></Drawer><Card><Heading title="Consent history"/>{err&&<p className="helper">{err}</p>}{records.map(r=><div key={r.id} className="entity-row"><span className="entity-emblem"><ShieldCheck size={18}/></span><div><b>{r.procedure_description}</b><small>{r.consent_version} · {r.acknowledged_by} · {new Date(r.acknowledged_at).toLocaleString('en-IN')}</small><small>{r.consent_text}</small></div></div>)}{!records.length&&<Empty text="Select a patient to view consent history."/>}</Card></>
 }
 
 function SecureThumbnail({eid,pid,doc,token}){
@@ -565,7 +1034,7 @@ function Documents({eid,cache,token,patientId}){
  useEffect(()=>{setFiles([]);setShowUpload(false);setViewDoc(null);setFile(null);setError('');setMessage('')},[eid,pid]);
  useEffect(()=>{reload()},[reload]);
  useEffect(()=>{if(!viewDoc)return;let active=true,uri='';setBlobUrl('');setZoom(100);setRotation(0);setPan({x:0,y:0});fetch(`${endpoint}/${viewDoc.id}/preview`,{headers}).then(async r=>{if(!r.ok)throw Error('Document preview unavailable');const blob=await r.blob();const safeBlob=viewDoc.mime_type==='application/pdf' ? new Blob([blob],{type:'application/pdf'}) : blob;uri=URL.createObjectURL(safeBlob);if(active)setBlobUrl(uri);else URL.revokeObjectURL(uri)}).catch(e=>{if(active)setError(e.message)});return()=>{active=false;if(uri)URL.revokeObjectURL(uri)}},[viewDoc,endpoint,token]);
- async function upload(e){e.preventDefault();if(!file||!pid)return;setError('');setMessage('');setWorking(true);try{if(file.size>10*1024*1024)throw Error('Maximum file size is 10 MB');const data=new FormData();data.append('uploaded',file);data.append('category',category);if(visitId)data.append('visit_id',visitId);const r=await fetch(endpoint,{method:'POST',headers,body:data});const j=await r.json();if(!r.ok)throw Error(j.detail||'Upload failed');setFile(null);setShowUpload(false);setMessage('Document uploaded');await reload()}catch(e){setError(e.message)}finally{setWorking(false)}}
+ async function upload(e){e.preventDefault();if(!file||!pid||working)return;const input=e.currentTarget.querySelector('input[type=file]');setError('');setMessage('');setWorking(true);try{if(file.size>10*1024*1024)throw Error('Maximum file size is 10 MB');const data=new FormData();data.append('uploaded',file);data.append('category',category);if(visitId)data.append('visit_id',visitId);const r=await fetch(endpoint,{method:'POST',headers,body:data});const j=await r.json();if(!r.ok)throw Error(j.detail||'Upload failed');setFile(null);input.value='';setMessage('Document uploaded. Choose another file to continue.');await reload();input.focus()}catch(e){setError(e.message)}finally{setWorking(false)}}
  async function download(d){try{const r=await fetch(`${endpoint}/${d.id}/download`,{headers});if(!r.ok)throw Error('Download not permitted');const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=d.original_name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){setError(e.message)}}
  const filtered=files.filter(d=>(categoryFilter==='all'||d.category===categoryFilter)&&d.original_name.toLowerCase().includes(query.toLowerCase()));
  const groups=[['all','All'],['xray','Dental X-ray'],['clinical_photo','Photos'],['consent','Consents'],['report','Reports'],['other','Other']];
@@ -575,7 +1044,7 @@ function Documents({eid,cache,token,patientId}){
  <div className={layout==='grid'?'document-grid':'document-list'}>{filtered.map(d=><button className="document-item" key={d.id} type="button" onClick={()=>setViewDoc(d)}><div className="document-thumb"><SecureThumbnail eid={eid} pid={pid} doc={d} token={token}/></div><div className="document-info"><strong>{d.original_name}</strong><small>{d.category.replace('_',' ')} · {(d.size_bytes/1024).toFixed(1)} KB</small><small>{new Date(d.created_at).toLocaleString('en-IN')}</small></div></button>)}</div>
  {!filtered.length&&<Empty text="No documents found in this category."/>}
  </Card>
- <Drawer title="Upload Clinical Document" open={showUpload} onClose={()=>{if(!working)setShowUpload(false)}}><p className="helper">Private JPG, PNG or PDF; maximum 10 MB. This file will be linked to the current patient.</p><form className="form-grid" onSubmit={upload}><Field label="Related visit (optional)"><select value={visitId} onChange={e=>setVisitId(e.target.value)}><option value="">General patient document</option>{visits.map(v=><option value={v.id} key={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Category"><select value={category} onChange={e=>setCategory(e.target.value)}>{groups.filter(([k])=>k!=='all').map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field><Field label="Choose a file"><input type="file" required accept=".jpg,.jpeg,.png,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></Field><button className="primary" disabled={!file||working}>{working?'Uploading…':'Upload document'}</button></form></Drawer>
+ <Drawer dismissOnBackdrop={false} title="Upload Clinical Document" open={showUpload} onClose={()=>{if(!working)setShowUpload(false)}}><p className="helper">Private JPG, PNG or PDF; maximum 10 MB. This file will be linked to the current patient.</p><form className="form-grid" onSubmit={upload}>{message&&<p className="alert success" role="status">{message}</p>}{error&&<p className="alert danger" role="alert">{error}</p>}<Field label="Related visit (optional)"><select value={visitId} onChange={e=>setVisitId(e.target.value)}><option value="">General patient document</option>{visits.map(v=><option value={v.id} key={v.id}>{v.visit_no}</option>)}</select></Field><Field label="Category"><select value={category} onChange={e=>setCategory(e.target.value)}>{groups.filter(([k])=>k!=='all').map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field><Field label="Choose a file"><input type="file" required accept=".jpg,.jpeg,.png,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></Field><button className="primary" disabled={!file||working}>{working?'Uploading…':'Upload document'}</button></form></Drawer>
  {viewDoc&&<div className="preview-overlay" role="dialog" aria-modal="true" aria-label="Document preview" onKeyDown={e=>{if(e.key==='Escape')setViewDoc(null)}}>
    <div className="preview-shell">
     <div className="preview-header"><strong title={viewDoc.original_name}>{viewDoc.original_name}</strong><div className="preview-controls">
@@ -650,7 +1119,7 @@ function ClinicalNotes({eid,cache,api,patientId,post,token}){
  <Card><Heading title="Clinical note history" action={<NewAction onClick={openNew}>New Note</NewAction>}/>{error&&<p className="alert danger">{error}</p>}{!activeVisit&&<p className="alert danger">Create a visit before adding clinical notes. The current visit will be linked automatically.</p>}
  {notes.map(n=><div className="clinical-history-row" key={n.id}><span className="entity-emblem"><FileText size={20}/></span><div className="clinical-history-body"><strong>Note #{n.id} · {n.doctor_name||n.author_name}</strong><small>Created: {new Date(n.created_at).toLocaleString('en-IN')}</small><small>Last edited by {n.edited_by_name||n.author_name} · {new Date(n.last_edited_at||n.created_at).toLocaleString('en-IN')}</small><p>{n.current_body||n.body}</p><div className="history-actions"><button type="button" className="outline" onClick={()=>openExisting(n)}><Pencil size={15}/> Edit note</button><button type="button" className="outline" onClick={()=>setHistory(history===n.id?null:n.id)}><Clock3 size={15}/> Revision history ({n.version||0})</button></div>{history===n.id&&<div className="revision-list">{(n.revisions||[]).slice().reverse().map(r=><div key={r.version}><strong>Version {r.version}</strong> · {r.editor_name} · {r.save_method} · {new Date(r.created_at).toLocaleString('en-IN')}<p>{r.body}</p>{r.version>1&&<small>Previous: {r.previous_body}</small>}</div>)}</div>}</div></div>)}
  {!notes.length&&<Empty text="No clinical notes for this patient."/>}</Card>
- <Drawer open={editorOpen} title={noteId?'Edit Clinical Note':'New Clinical Note'} onClose={close}><div className="form-grid"><p className="helper">Patient and latest visit are linked automatically. Every successful save creates an auditable revision.</p><Field label="Doctor"><select value={doctorId} onChange={e=>{latestInput.current={body,doctorId:e.target.value};setDoctorId(e.target.value);setDirty(true)}}><option value="">Select doctor</option>{(cache.doctors||[]).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></Field><Field label="Clinical observations"><textarea spellCheck={true} autoCapitalize="sentences" value={body} rows="12" onChange={e=>{latestInput.current={body:e.target.value,doctorId};setBody(e.target.value);setDirty(true);setStatus('Unsaved changes')}} placeholder="Clinical findings, examination, diagnosis and treatment advice"/></Field>{matchingPhrases.length>0&&<div className="rd-phrase-suggestions" role="listbox" aria-label="Clinical phrase suggestions">{matchingPhrases.map(x=><button type="button" role="option" aria-selected={false} key={x.id} onClick={()=>choosePhrase(x)}><strong>{x.shortcut}</strong><span>{x.phrase}</span></button>)}</div>}<div className="autosave-status"><Cloud size={16}/>{status||'Auto-save enabled · 2 seconds after typing stops'}</div>{recovered&&<div className="rd-draft-recovery" role="alert"><strong>Unsaved clinical draft recovered</strong><small>Encrypted local draft saved {new Date(recovered.at).toLocaleString('en-IN')}. Review it before restoring; a server note may have changed.</small><p>{recovered.body.slice(0,250)}{recovered.body.length>250?'…':''}</p><div className="rd-form-actions"><button type="button" className="outline" onClick={()=>{setRecovered(null);localStorage.removeItem(localDraftKey(recovered.recordId))}}>Discard Draft</button><button type="button" className="outline" onClick={()=>{latestInput.current={body:recovered.body,doctorId:recovered.doctorId||doctorId};setBody(recovered.body);setDoctorId(recovered.doctorId||doctorId);setDirty(true);setRecovered(null);setStatus('Recovered draft – unsaved')}}>Restore Draft</button></div></div>}{localDraftStatus&&<small className="helper">{localDraftStatus}</small>}{error&&<p className="alert danger">{error}</p>}<button type="button" className="primary" onClick={()=>saveNote('manual')} disabled={!body.trim()||!activeVisit||!doctorId}><Save size={17}/> Save Note</button></div></Drawer>
+ <Drawer open={editorOpen} title={noteId?'Edit Clinical Note':'New Clinical Note'} onClose={close}><div className="form-grid"><p className="helper">Patient and latest visit are linked automatically. Every successful save creates an auditable revision.</p><Field label="Doctor"><select value={doctorId} onChange={e=>{latestInput.current={body,doctorId:e.target.value};setDoctorId(e.target.value);setDirty(true)}}><option value="">Select doctor</option>{(cache.doctors||[]).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></Field><Field label="Clinical observations"><textarea spellCheck={true} autoCapitalize="sentences" value={body} rows="12" onChange={e=>{latestInput.current={body:e.target.value,doctorId};setBody(e.target.value);setDirty(true);setStatus('Unsaved changes')}} placeholder="Clinical findings, examination, diagnosis and treatment advice"/></Field>{matchingPhrases.length>0&&<div className="rd-phrase-suggestions" role="listbox" aria-label="Clinical phrase suggestions">{matchingPhrases.map(x=><button type="button" role="option" aria-selected={false} key={x.id} onClick={()=>choosePhrase(x)}><strong>{x.shortcut}</strong><span>{x.phrase}</span></button>)}</div>}<div className="autosave-status"><Cloud size={16}/>{status||'Auto-save enabled · 2 seconds after typing stops'}</div>{recovered&&<div className="rd-draft-recovery" role="alert"><strong>Unsaved clinical draft recovered</strong><small>Encrypted local draft saved {new Date(recovered.at).toLocaleString('en-IN')}. Review it before restoring; a server note may have changed.</small><p>{recovered.body.slice(0,250)}{recovered.body.length>250?'…':''}</p><div className="rd-form-actions"><button type="button" className="outline" onClick={()=>{setRecovered(null);localStorage.removeItem(localDraftKey(recovered.recordId))}}>Discard Draft</button><button type="button" className="outline" onClick={()=>{latestInput.current={body:recovered.body,doctorId:recovered.doctorId||doctorId};setBody(recovered.body);setDoctorId(recovered.doctorId||doctorId);setDirty(true);setRecovered(null);setStatus('Recovered draft – unsaved')}}>Restore Draft</button></div></div>}{localDraftStatus&&<small className="helper">{localDraftStatus}</small>}{error&&<p className="alert danger">{error}</p>}<button type="button" className="primary" onClick={()=>saveNote('manual')} disabled={!body.trim()||!activeVisit||!doctorId}><Save size={17}/> Save Note</button>{noteId&&!dirty&&<button type="button" className="outline" onClick={()=>{if(!inFlight.current)openNew()}}>New Clinical Note</button>}</div></Drawer>
  </>;
 }
 
