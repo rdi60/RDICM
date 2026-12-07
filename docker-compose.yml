@@ -1,0 +1,25 @@
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      FRONTEND_ORIGIN: ${PUBLIC_URL}
+      DENTAL_MFA_FERNET_KEY: ${DENTAL_MFA_FERNET_KEY:-}
+    volumes:
+      - rdicm_data:/data
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${PUBLIC_URL}
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${HOST_PORT:-8080}:80"
+
+volumes:
+  rdicm_data:

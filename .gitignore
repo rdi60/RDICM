@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.sqlite
+*.sqlite3
+development.db
+private_documents/
+
+# Node
+node_modules/
+dist/
+package-lock.json
+
+# Secrets / local config
+.env
+
+# OS cruft
+.DS_Store
